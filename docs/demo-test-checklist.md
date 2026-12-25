@@ -2,7 +2,26 @@
 
 ## Status
 
-The Rust listener and EA source are present. The exchange is diagnostic only and does not establish an accepted session. The specification's session acceptance requirements remain open.
+The Rust listener and EA source are present. A demo-terminal hello was received successfully. The exchange is diagnostic only and does not establish an accepted session. The specification's session acceptance requirements remain open.
+
+## Observed demo connection
+
+The user reported the following Rust output from the OANDA TMS terminal.
+
+```text
+transport connected
+hello received: terminal_connected=true, server="OANDATMS-MT5", trade_mode="demo", margin_mode="hedging", currency="PLN"
+```
+
+| Property | Observed value |
+|---|---|
+| Terminal connected | Yes |
+| Server | `OANDATMS-MT5` |
+| Account trade mode | Demo |
+| Account margin mode | Hedging |
+| Account currency | PLN |
+
+This confirms receipt of the hello. The EA's acknowledgement display and the full session acceptance criteria still need verification.
 
 ## Local checks
 
@@ -12,9 +31,10 @@ The Rust listener and EA source are present. The exchange is diagnostic only and
 ## Demo-terminal observations
 
 - [ ] Record the MT5 build and OANDA TMS demo server.
-- [ ] Record the account trade mode and margin mode.
+- [x] Record the account trade mode and margin mode.
 - [ ] Record whether the terminal prerequisites are satisfied.
-- [ ] Observe the hello/ack exchange and connection status on both sides.
+- [x] Observe transport connection and hello receipt on the Rust side.
+- [ ] Confirm acknowledgement display on the EA side.
 - [ ] Stop the listener or detach the EA and observe disconnection.
 - [ ] Record the initial instrument and whether it is available for EA trading, if observable.
 - [ ] Verify the specification's session acceptance criteria before declaring Milestone 0 complete.

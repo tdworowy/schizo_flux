@@ -1,3 +1,4 @@
 /target
 /mql5/Experts/*.ex5
 /mql5/Experts/*.log
+.idea

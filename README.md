@@ -25,4 +25,4 @@ The listener prints its endpoint and transport transitions. Stop it with Ctrl+C.
 
 The EA source is in `mql5/Experts/RustTradingBridge.mq5`. Open it in MetaEditor and compile it for the target MT5 terminal. Terminal preparation and session acceptance are subject to the prerequisites in the technical specification.
 
-Record demo-terminal observations in [the checklist](docs/demo-test-checklist.md). The source has been compiled with the installed OANDA MetaEditor. A demo-terminal connection has not yet been verified.
+Record demo-terminal observations in [the checklist](docs/demo-test-checklist.md). The source has been compiled with the installed OANDA MetaEditor. A hello from the OANDA TMS demo terminal has been observed.

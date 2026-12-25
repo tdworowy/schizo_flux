@@ -86,9 +86,21 @@ bool SendHello()
       IntegerToString(timestamp) + ",\"payload\":" + payload + "}\n";
    uchar bytes[];
    int length = StringToCharArray(message, bytes, 0, WHOLE_ARRAY, CP_UTF8);
-   if(length <= 1) return false;
+   if(length <= 1)
+   {
+      Print("Rust bridge: hello encoding failed");
+      return false;
+   }
    // A partial send ends this attempt, so a later connection starts a fresh frame.
-   return SocketSend(g_socket, bytes, (uint)(length - 1)) == length - 1;
+   ResetLastError();
+   int sent = SocketSend(g_socket, bytes, (uint)(length - 1));
+   if(sent != length - 1)
+   {
+      PrintFormat("Rust bridge: hello send failed, bytes=%d/%d, error=%d",
+                  sent, length - 1, GetLastError());
+      return false;
+   }
+   return true;
 }
 
 // Small JSON reader for the acknowledgement envelope. It consumes complete
@@ -265,7 +277,12 @@ void PollAck()
       uchar chunk[];
       uint amount = (available > 4096 ? 4096 : available);
       int count = SocketRead(g_socket, chunk, amount, 100);
-      if(count <= 0) { CloseConnection(); return; }
+      if(count <= 0)
+      {
+         PrintFormat("Rust bridge: acknowledgement read failed, error=%d", GetLastError());
+         CloseConnection();
+         return;
+      }
       for(int i = 0; i < count; i++)
       {
          if(chunk[i] == 10)
@@ -288,12 +305,20 @@ void PollAck()
       }
    }
    if(!g_ack_received && GetTickCount64() - g_hello_time > 5000)
+   {
+      Print("Rust bridge: acknowledgement timed out");
       CloseConnection();
+   }
 }
 
 int OnInit()
 {
-   if(!EventSetTimer(1)) return INIT_FAILED;
+   if(!EventSetTimer(1))
+   {
+      PrintFormat("Rust bridge: timer initialization failed, error=%d", GetLastError());
+      return INIT_FAILED;
+   }
+   Print("Rust bridge: EA initialized");
    SetStatus("disconnected");
    return INIT_SUCCEEDED;
 }
@@ -303,9 +328,22 @@ void OnTimer()
    if(g_socket == INVALID_HANDLE)
    {
       if(GetTickCount64() < g_next_attempt) return;
+      ResetLastError();
       g_socket = SocketCreate();
-      if(g_socket == INVALID_HANDLE) { CloseConnection(); return; }
-      if(!SocketConnect(g_socket, BRIDGE_HOST, BRIDGE_PORT, 1000) || !SendHello())
+      if(g_socket == INVALID_HANDLE)
+      {
+         PrintFormat("Rust bridge: socket creation failed, error=%d", GetLastError());
+         CloseConnection();
+         return;
+      }
+      ResetLastError();
+      if(!SocketConnect(g_socket, BRIDGE_HOST, BRIDGE_PORT, 1000))
+      {
+         PrintFormat("Rust bridge: connection failed, error=%d", GetLastError());
+         CloseConnection();
+         return;
+      }
+      if(!SendHello())
       {
          CloseConnection();
          return;
