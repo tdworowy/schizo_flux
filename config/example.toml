@@ -1,0 +1,10 @@
+[bridge]
+heartbeat_interval_ms = 2000
+heartbeat_timeout_ms = 10000
+
+[account]
+expected_server = "OANDATMS-MT5"
+
+[market]
+# Match the exact symbol in MT5 and the EA's InpSymbol (or chart symbol).
+symbol = "EURUSD.pro"

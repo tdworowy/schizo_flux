@@ -40,3 +40,11 @@ This confirms receipt of the hello. The EA's acknowledgement display and the ful
 - [ ] Verify the specification's session acceptance criteria before declaring Milestone 0 complete.
 
 Do not record secrets or account login identifiers here. Demo order execution and risk-limit selection are outside this spike.
+
+## Milestone 1 verification
+
+- [x] Run Rust tests, including the fake-EA snapshot exchange.
+- [x] Compile the read-only EA in MetaEditor with 0 errors and 0 warnings.
+- [ ] Compare account, symbol, quote, position and order data with the demo terminal.
+- [ ] Verify the CLI view refreshes after a controlled disconnect and reconnect.
+- [ ] Complete the outstanding session acceptance criteria.

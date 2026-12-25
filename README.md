@@ -1,28 +1,46 @@
 # Schizo Flux
 
-Rust and MQL5 connectivity spike for Milestone 0 of the [technical specification](../oanda_tms_rust_trading_system_spec.md).
+Read-only Rust and MQL5 bridge for the [OANDA TMS trading system specification](oanda_tms_rust_trading_system_spec.md).
 
-## Current scope
+## Run the bridge
 
-The Rust process listens on the local endpoint and exchanges a versioned JSON Lines hello and acknowledgement with the EA. The EA displays transport status on the chart and in the terminal log. No trade operations are implemented.
+From the package directory, review `config/example.toml` and set `market.symbol` to the exact symbol in your demo terminal. The example symbol is a placeholder.
 
-The acknowledgement is currently diagnostic and always reports session authorization as pending. The connection is never marked accepted or trading enabled. Milestone 0 acceptance remains incomplete.
+Optional environment overrides are `TRADER_SYMBOL`, `TRADER_EXPECTED_SERVER` and `TRADER_HEARTBEAT_TIMEOUT_MS`.
 
-## Rust checks
+```powershell
+cargo run -- run --config config/example.toml
+```
 
-Run these commands from this package directory.
+Compile [the EA](mql5/Experts/RustTradingBridge.mq5) in MetaEditor and attach it to a demo chart. Set its `InpSymbol` input to the configured symbol, or leave it empty when the chart uses that symbol. Use the latest compiled EA after each source change.
+
+The bridge publishes its current view and JSON Lines logs under `.runtime`. These files contain local account and position data and are excluded from Git.
+
+## Read-only commands
+
+Run these in a second terminal from the same package directory.
+
+```powershell
+cargo run -- status
+cargo run -- account
+cargo run -- quote EURUSD.pro
+cargo run -- positions
+cargo run -- orders
+cargo run -- logs --follow
+```
+
+For a different runtime directory, pass `--runtime-dir <path>` before the command in both terminals. Views report `synchronizing`, `stale`, `disconnected` or `diagnostic_current` as appropriate. A quote's MT5 tick timestamp can remain old when the market is closed.
+
+## Current limitations
+
+The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the complete read-only flow still needs verification in the demo terminal.
+
+See the [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md) and [demo checklist](docs/demo-test-checklist.md).
+
+## Checks
 
 ```powershell
 cargo fmt --check
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo run
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
-
-The listener prints its endpoint and transport transitions. Stop it with Ctrl+C.
-
-## EA source
-
-The EA source is in `mql5/Experts/RustTradingBridge.mq5`. Open it in MetaEditor and compile it for the target MT5 terminal. Terminal preparation and session acceptance are subject to the prerequisites in the technical specification.
-
-Record demo-terminal observations in [the checklist](docs/demo-test-checklist.md). The source has been compiled with the installed OANDA MetaEditor. A hello from the OANDA TMS demo terminal has been observed.

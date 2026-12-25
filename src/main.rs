@@ -1,6 +1,13 @@
 mod bridge;
+mod cli;
+mod config;
+mod domain;
 mod protocol;
+mod runtime;
 
-fn main() -> std::io::Result<()> {
-    bridge::run()
+fn main() {
+    if let Err(error) = cli::run(std::env::args().skip(1).collect()) {
+        eprintln!("trader: {error}");
+        std::process::exit(1);
+    }
 }

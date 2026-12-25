@@ -3,6 +3,12 @@ name = "schizo_flux"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "trader"
+path = "src/main.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+toml = "0.9"

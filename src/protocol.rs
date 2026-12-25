@@ -12,7 +12,7 @@ pub struct Incoming {
     pub payload: Value,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Hello {
     pub terminal_connected: bool,
     pub server: String,
@@ -36,6 +36,7 @@ pub struct Ack {
     pub accepted: bool,
     pub trading_enabled: bool,
     pub reason: &'static str,
+    pub telemetry_requested: bool,
 }
 
 #[cfg(test)]

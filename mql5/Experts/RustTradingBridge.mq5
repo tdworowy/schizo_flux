@@ -1,6 +1,8 @@
 #property strict
 #property version "1.00"
-#property description "Milestone 0 diagnostic connectivity spike. No trading operations."
+#property description "Read-only MT5 telemetry bridge. No trading operations."
+
+input string InpSymbol = ""; // Exact symbol, or the chart symbol when empty
 
 const string BRIDGE_HOST = "127.0.0.1";
 const uint BRIDGE_PORT = 8765;
@@ -14,6 +16,12 @@ string g_message_id = "";
 string g_status = "disconnected";
 bool g_ack_received = false;
 uchar g_reply[];
+ulong g_last_heartbeat = 0;
+ulong g_last_snapshot = 0;
+uint g_attempt = 0;
+long g_login = 0;
+string g_server = "";
+string g_trade_mode = "";
 
 void SetStatus(const string status)
 {
@@ -30,7 +38,12 @@ void CloseConnection()
    g_socket = INVALID_HANDLE;
    g_ack_received = false;
    ArrayResize(g_reply, 0);
-   g_next_attempt = GetTickCount64() + 5000;
+   int delays[] = {1, 2, 5, 10, 30};
+   int index = (g_attempt < 4 ? (int)g_attempt : 4);
+   g_next_attempt = GetTickCount64() + (ulong)delays[index] * 1000;
+   if(g_attempt < 4) g_attempt++;
+   g_last_heartbeat = 0;
+   g_last_snapshot = 0;
    SetStatus("disconnected");
 }
 
@@ -72,6 +85,9 @@ string MarginMode()
 
 bool SendHello()
 {
+   g_login = AccountInfoInteger(ACCOUNT_LOGIN);
+   g_server = AccountInfoString(ACCOUNT_SERVER);
+   g_trade_mode = TradeMode();
    g_sequence++;
    g_message_id = StringFormat("ea-%I64d-%I64u-%u", ChartID(), GetTickCount64(), g_sequence);
    string payload = "{\"terminal_connected\":" +
@@ -101,6 +117,235 @@ bool SendHello()
       return false;
    }
    return true;
+}
+
+ulong UtcNowMs()
+{
+   return (ulong)TimeGMT() * 1000;
+}
+
+string BoolText(const bool value)
+{
+   return value ? "true" : "false";
+}
+
+string DecimalText(const double value, const int digits)
+{
+   int precision = (int)MathMax(0, MathMin(16, digits));
+   return JsonQuote(DoubleToString(value, precision));
+}
+
+string SymbolNameForSnapshot()
+{
+   return InpSymbol == "" ? _Symbol : InpSymbol;
+}
+
+bool SendEvent(const string kind, const string payload)
+{
+   g_sequence++;
+   string id = StringFormat("ea-%I64d-%I64u-%u", ChartID(), GetTickCount64(), g_sequence);
+   string message = "{\"protocol_version\":1,\"message_id\":" + JsonQuote(id) +
+      ",\"correlation_id\":null,\"message_type\":" + JsonQuote(kind) +
+      ",\"sent_at_unix_ms\":" + IntegerToString((long)UtcNowMs()) +
+      ",\"payload\":" + payload + "}\n";
+   uchar bytes[];
+   int length = StringToCharArray(message, bytes, 0, WHOLE_ARRAY, CP_UTF8);
+   if(length <= 1 || length - 2 > MAX_FRAME_BYTES)
+   {
+      Print("Rust bridge: event too large or encoding failed: ", kind);
+      return false;
+   }
+   ResetLastError();
+   int sent = SocketSend(g_socket, bytes, (uint)(length - 1));
+   if(sent != length - 1)
+   {
+      PrintFormat("Rust bridge: %s send failed, bytes=%d/%d, error=%d",
+                  kind, sent, length - 1, GetLastError());
+      return false;
+   }
+   return true;
+}
+
+string ObservedPrefix()
+{
+   return "{\"observed_at_unix_ms\":" + IntegerToString((long)UtcNowMs());
+}
+
+string AccountPayload()
+{
+   return ObservedPrefix() +
+      ",\"server\":" + JsonQuote(AccountInfoString(ACCOUNT_SERVER)) +
+      ",\"currency\":" + JsonQuote(AccountInfoString(ACCOUNT_CURRENCY)) +
+      ",\"trade_mode\":" + JsonQuote(TradeMode()) +
+      ",\"margin_mode\":" + JsonQuote(MarginMode()) +
+      ",\"trade_allowed\":" + BoolText((bool)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)) +
+      ",\"expert_trade_allowed\":" + BoolText((bool)AccountInfoInteger(ACCOUNT_TRADE_EXPERT) &&
+         (bool)MQLInfoInteger(MQL_TRADE_ALLOWED) && (bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) +
+      ",\"balance\":" + DecimalText(AccountInfoDouble(ACCOUNT_BALANCE), 8) +
+      ",\"equity\":" + DecimalText(AccountInfoDouble(ACCOUNT_EQUITY), 8) +
+      ",\"free_margin\":" + DecimalText(AccountInfoDouble(ACCOUNT_MARGIN_FREE), 8) +
+      ",\"margin\":" + DecimalText(AccountInfoDouble(ACCOUNT_MARGIN), 8) + "}";
+}
+
+string OptionalSymbolDouble(const string symbol, const ENUM_SYMBOL_INFO_DOUBLE property)
+{
+   double value;
+   return SymbolInfoDouble(symbol, property, value) ? DecimalText(value, 16) : "null";
+}
+
+string OptionalSymbolInteger(const string symbol, const ENUM_SYMBOL_INFO_INTEGER property)
+{
+   long value;
+   return SymbolInfoInteger(symbol, property, value) ? IntegerToString(value) : "null";
+}
+
+string SymbolTradeMode(const string symbol)
+{
+   long value;
+   if(!SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE, value)) return "unknown";
+   switch((ENUM_SYMBOL_TRADE_MODE)value)
+   {
+      case SYMBOL_TRADE_MODE_DISABLED: return "disabled";
+      case SYMBOL_TRADE_MODE_LONGONLY: return "long_only";
+      case SYMBOL_TRADE_MODE_SHORTONLY: return "short_only";
+      case SYMBOL_TRADE_MODE_CLOSEONLY: return "close_only";
+      case SYMBOL_TRADE_MODE_FULL: return "full";
+   }
+   return "unknown";
+}
+
+bool SendSymbolSnapshot(const string symbol)
+{
+   long digits;
+   double point;
+   if(!SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits) ||
+      !SymbolInfoDouble(symbol, SYMBOL_POINT, point))
+   {
+      Print("Rust bridge: symbol metadata unavailable: ", symbol);
+      return true;
+   }
+   string payload = ObservedPrefix() + ",\"symbol\":" + JsonQuote(symbol) +
+      ",\"digits\":" + IntegerToString(digits) +
+      ",\"point\":" + DecimalText(point, (int)digits) +
+      ",\"tick_size\":" + OptionalSymbolDouble(symbol, SYMBOL_TRADE_TICK_SIZE) +
+      ",\"tick_value\":" + OptionalSymbolDouble(symbol, SYMBOL_TRADE_TICK_VALUE) +
+      ",\"volume_min\":" + OptionalSymbolDouble(symbol, SYMBOL_VOLUME_MIN) +
+      ",\"volume_max\":" + OptionalSymbolDouble(symbol, SYMBOL_VOLUME_MAX) +
+      ",\"volume_step\":" + OptionalSymbolDouble(symbol, SYMBOL_VOLUME_STEP) +
+      ",\"trade_mode\":" + JsonQuote(SymbolTradeMode(symbol)) +
+      ",\"stops_level_points\":" + OptionalSymbolInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL) +
+      ",\"freeze_level_points\":" + OptionalSymbolInteger(symbol, SYMBOL_TRADE_FREEZE_LEVEL) + "}";
+   return SendEvent("symbol_snapshot", payload);
+}
+
+bool SendQuote(const string symbol)
+{
+   MqlTick tick;
+   long digits;
+   if(!SymbolInfoTick(symbol, tick) || !SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits) ||
+      tick.bid <= 0 || tick.ask <= 0 || tick.time_msc <= 0) return true;
+   string payload = ObservedPrefix() + ",\"symbol\":" + JsonQuote(symbol) +
+      ",\"bid\":" + DecimalText(tick.bid, (int)digits) +
+      ",\"ask\":" + DecimalText(tick.ask, (int)digits) +
+      ",\"tick_time_msc\":" + IntegerToString(tick.time_msc) + "}";
+   return SendEvent("quote", payload);
+}
+
+int PriceDigits(const string symbol)
+{
+   long digits;
+   return SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits) ? (int)digits : 8;
+}
+
+bool SendPositions()
+{
+   string payload = ObservedPrefix() + ",\"items\":[";
+   bool first = true;
+   int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) return false;
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      int digits = PriceDigits(symbol);
+      string side = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "buy" : "sell";
+      if(!first) payload += ",";
+      first = false;
+      payload += "{\"ticket\":" + IntegerToString((long)ticket) +
+         ",\"identifier\":" + IntegerToString(PositionGetInteger(POSITION_IDENTIFIER)) +
+         ",\"symbol\":" + JsonQuote(symbol) + ",\"side\":" + JsonQuote(side) +
+         ",\"volume\":" + DecimalText(PositionGetDouble(POSITION_VOLUME), 8) +
+         ",\"open_price\":" + DecimalText(PositionGetDouble(POSITION_PRICE_OPEN), digits) +
+         ",\"stop_loss\":" + DecimalText(PositionGetDouble(POSITION_SL), digits) +
+         ",\"take_profit\":" + DecimalText(PositionGetDouble(POSITION_TP), digits) +
+         ",\"profit\":" + DecimalText(PositionGetDouble(POSITION_PROFIT), 8) +
+         ",\"open_time_msc\":" + IntegerToString(PositionGetInteger(POSITION_TIME_MSC)) +
+         ",\"magic\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC)) +
+         ",\"comment\":" + JsonQuote(PositionGetString(POSITION_COMMENT)) + "}";
+   }
+   return SendEvent("positions_snapshot", payload + "]}");
+}
+
+string PendingOrderType(const ENUM_ORDER_TYPE type)
+{
+   switch(type)
+   {
+      case ORDER_TYPE_BUY_LIMIT: return "buy_limit";
+      case ORDER_TYPE_SELL_LIMIT: return "sell_limit";
+      case ORDER_TYPE_BUY_STOP: return "buy_stop";
+      case ORDER_TYPE_SELL_STOP: return "sell_stop";
+      case ORDER_TYPE_BUY_STOP_LIMIT: return "buy_stop_limit";
+      case ORDER_TYPE_SELL_STOP_LIMIT: return "sell_stop_limit";
+   }
+   return "";
+}
+
+bool SendOrders()
+{
+   string payload = ObservedPrefix() + ",\"items\":[";
+   bool first = true;
+   int total = OrdersTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) return false;
+      string type = PendingOrderType((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE));
+      if(type == "") continue;
+      string symbol = OrderGetString(ORDER_SYMBOL);
+      int digits = PriceDigits(symbol);
+      long expiry = OrderGetInteger(ORDER_TIME_EXPIRATION);
+      if(!first) payload += ",";
+      first = false;
+      payload += "{\"ticket\":" + IntegerToString((long)ticket) +
+         ",\"symbol\":" + JsonQuote(symbol) + ",\"order_type\":" + JsonQuote(type) +
+         ",\"volume\":" + DecimalText(OrderGetDouble(ORDER_VOLUME_CURRENT), 8) +
+         ",\"price\":" + DecimalText(OrderGetDouble(ORDER_PRICE_OPEN), digits) +
+         ",\"stop_limit\":" + DecimalText(OrderGetDouble(ORDER_PRICE_STOPLIMIT), digits) +
+         ",\"stop_loss\":" + DecimalText(OrderGetDouble(ORDER_SL), digits) +
+         ",\"take_profit\":" + DecimalText(OrderGetDouble(ORDER_TP), digits) +
+         ",\"expiry_msc\":" + (expiry > 0 ? IntegerToString(expiry * 1000) : "null") +
+         ",\"magic\":" + IntegerToString(OrderGetInteger(ORDER_MAGIC)) +
+         ",\"comment\":" + JsonQuote(OrderGetString(ORDER_COMMENT)) + "}";
+   }
+   return SendEvent("orders_snapshot", payload + "]}");
+}
+
+bool PublishTelemetry()
+{
+   ulong now = GetTickCount64();
+   if(g_last_heartbeat == 0 || now - g_last_heartbeat >= 2000)
+   {
+      if(!SendEvent("heartbeat", ObservedPrefix() + "}")) return false;
+      g_last_heartbeat = now;
+   }
+   string symbol = SymbolNameForSnapshot();
+   if(g_last_snapshot == 0 || now - g_last_snapshot >= 5000)
+   {
+      if(!SendEvent("account_snapshot", AccountPayload()) ||
+         !SendSymbolSnapshot(symbol) || !SendPositions() || !SendOrders()) return false;
+      g_last_snapshot = now;
+   }
+   return SendQuote(symbol);
 }
 
 // Small JSON reader for the acknowledgement envelope. It consumes complete
@@ -230,10 +475,35 @@ bool SkipJsonValue(const string s, int &p, const int depth)
    return SkipJsonNumber(s, p);
 }
 
+bool ReadAckPayload(const string s, int &p, bool &telemetry_requested)
+{
+   SkipSpace(s, p);
+   if(p >= StringLen(s) || StringGetCharacter(s, p++) != 123) return false;
+   while(p < StringLen(s))
+   {
+      string key;
+      if(!ReadJsonString(s, p, key)) return false;
+      SkipSpace(s, p);
+      if(p >= StringLen(s) || StringGetCharacter(s, p++) != 58) return false;
+      SkipSpace(s, p);
+      int start = p;
+      if(!SkipJsonValue(s, p, 0)) return false;
+      if(key == "telemetry_requested")
+         telemetry_requested = StringSubstr(s, start, p - start) == "true";
+      SkipSpace(s, p);
+      if(p >= StringLen(s)) return false;
+      ushort separator = StringGetCharacter(s, p++);
+      if(separator == 125) return true;
+      if(separator != 44) return false;
+   }
+   return false;
+}
+
 bool ParseAck(const string s)
 {
    int p = 0;
    bool version_ok = false, type_ok = false, correlation_ok = false, payload_seen = false;
+   bool telemetry_requested = false;
    SkipSpace(s, p);
    if(p >= StringLen(s) || StringGetCharacter(s, p++) != 123) return false;
    while(p < StringLen(s))
@@ -249,12 +519,16 @@ bool ParseAck(const string s)
          if(key == "message_type") type_ok = (value == "hello_ack");
          else correlation_ok = (value == g_message_id);
       }
+      else if(key == "payload")
+      {
+         if(!ReadAckPayload(s, p, telemetry_requested)) return false;
+         payload_seen = true;
+      }
       else
       {
          int start = p;
          if(!SkipJsonValue(s, p, 0)) return false;
          if(key == "protocol_version") version_ok = (StringSubstr(s, start, p - start) == "1");
-         if(key == "payload") payload_seen = true;
       }
       SkipSpace(s, p);
       if(p >= StringLen(s)) return false;
@@ -262,7 +536,7 @@ bool ParseAck(const string s)
       if(separator == 125)
       {
          SkipSpace(s, p);
-         return p == StringLen(s) && version_ok && type_ok && correlation_ok && payload_seen;
+         return p == StringLen(s) && version_ok && type_ok && correlation_ok && payload_seen && telemetry_requested;
       }
       if(separator != 44) return false;
    }
@@ -290,12 +564,13 @@ void PollAck()
             string frame = CharArrayToString(g_reply, 0, ArraySize(g_reply), CP_UTF8);
             if(!ParseAck(frame))
             {
-               Print("Rust bridge: invalid acknowledgement");
+               Print("Rust bridge: invalid acknowledgement or telemetry not requested");
                CloseConnection();
                return;
             }
             g_ack_received = true;
-            SetStatus("connected; diagnostic acknowledgement received");
+            g_attempt = 0;
+            SetStatus("connected; read-only telemetry");
             return;
          }
          int size = ArraySize(g_reply);
@@ -343,6 +618,12 @@ void OnTimer()
          CloseConnection();
          return;
       }
+      if(!SocketTimeouts(g_socket, 1000, 1000))
+      {
+         PrintFormat("Rust bridge: socket timeout setup failed, error=%d", GetLastError());
+         CloseConnection();
+         return;
+      }
       if(!SendHello())
       {
          CloseConnection();
@@ -353,6 +634,16 @@ void OnTimer()
    }
    if(!SocketIsConnected(g_socket)) { CloseConnection(); return; }
    if(!g_ack_received) PollAck();
+   if(g_socket == INVALID_HANDLE || !g_ack_received) return;
+   if(AccountInfoInteger(ACCOUNT_LOGIN) != g_login ||
+      AccountInfoString(ACCOUNT_SERVER) != g_server || TradeMode() != g_trade_mode ||
+      !TerminalInfoInteger(TERMINAL_CONNECTED))
+   {
+      Print("Rust bridge: account or terminal state changed");
+      CloseConnection();
+      return;
+   }
+   if(!PublishTelemetry()) CloseConnection();
 }
 
 void OnDeinit(const int reason)
