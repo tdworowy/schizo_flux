@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::domain::{
     AccountSnapshot, ActiveOrder, Heartbeat, Inventory, Position, Quote, SymbolSnapshot,
 };
+use crate::journal::Journal;
 use crate::protocol::{Ack, Hello, Incoming, MAX_FRAME_BYTES, Outgoing, VERSION};
 use crate::runtime::{Runtime, View, now_ms};
 use serde::de::DeserializeOwned;
@@ -16,6 +17,21 @@ static NEXT_MESSAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn run(config: &Config, runtime: &Runtime) -> io::Result<()> {
     let listener = TcpListener::bind(ENDPOINT)?;
+    if runtime.dir.join("trader.sqlite3").exists() {
+        let mut journal =
+            Journal::open(&runtime.dir).map_err(|e| io::Error::other(e.to_string()))?;
+        let recovered = journal
+            .recover_uncertain()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        if recovered > 0 {
+            runtime.log(
+                "warn",
+                "journal",
+                "commands_marked_unknown",
+                json!({"count": recovered}),
+            );
+        }
+    }
     let mut view = View::new(config.bridge.heartbeat_timeout_ms);
     runtime.publish(&view)?;
     runtime.log("info", "bridge", "listening", json!({"endpoint": ENDPOINT}));

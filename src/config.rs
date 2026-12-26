@@ -1,3 +1,4 @@
+use crate::domain::Decimal;
 use serde::Deserialize;
 use std::{fs, path::Path};
 
@@ -7,6 +8,10 @@ pub struct Config {
     pub bridge: Bridge,
     pub account: Account,
     pub market: Market,
+    #[serde(default)]
+    pub trading: Trading,
+    #[serde(default)]
+    pub risk: Risk,
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,6 +31,34 @@ pub struct Account {
 #[serde(deny_unknown_fields)]
 pub struct Market {
     pub symbol: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Trading {
+    pub mode: TradingMode,
+    pub allow_orders: bool,
+    pub magic_number: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TradingMode {
+    #[default]
+    ReadOnly,
+    DryRun,
+    Demo,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Risk {
+    pub allowed_symbols: Vec<String>,
+    pub max_order_volume: Option<Decimal>,
+    pub max_bot_positions: Option<usize>,
+    pub max_total_volume_per_symbol: Option<Decimal>,
+    pub max_risk_per_trade: Option<Decimal>,
+    pub max_quote_age_ms: Option<u64>,
 }
 
 impl Config {
@@ -63,7 +96,46 @@ impl Config {
                 "heartbeat timeout must allow for the five-second snapshot interval".into(),
             );
         }
+        if self.trading.allow_orders && self.trading.mode != TradingMode::Demo {
+            return Err("allow_orders requires demo mode".into());
+        }
+        if self.trading.magic_number.is_some_and(|value| value <= 0) {
+            return Err("magic_number must be positive when configured".into());
+        }
+        if self.trading.mode == TradingMode::Demo
+            && (!self.trading.allow_orders
+                || self.trading.magic_number.is_none()
+                || !self.risk.configured())
+        {
+            return Err(
+                "demo mode requires explicit order enablement, magic number and risk limits".into(),
+            );
+        }
         Ok(())
+    }
+}
+
+impl Risk {
+    pub fn configured(&self) -> bool {
+        !self.allowed_symbols.is_empty()
+            && self
+                .allowed_symbols
+                .iter()
+                .all(|symbol| !symbol.trim().is_empty())
+            && self
+                .max_order_volume
+                .as_ref()
+                .is_some_and(|v| v.0 > rust_decimal::Decimal::ZERO)
+            && self.max_bot_positions.is_some_and(|v| v > 0)
+            && self
+                .max_total_volume_per_symbol
+                .as_ref()
+                .is_some_and(|v| v.0 > rust_decimal::Decimal::ZERO)
+            && self
+                .max_risk_per_trade
+                .as_ref()
+                .is_some_and(|v| v.0 > rust_decimal::Decimal::ZERO)
+            && self.max_quote_age_ms.is_some_and(|v| v > 0)
     }
 }
 

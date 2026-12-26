@@ -8,3 +8,17 @@ expected_server = "OANDATMS-MT5"
 [market]
 # Match the exact symbol in MT5 and the EA's InpSymbol (or chart symbol).
 symbol = "EURUSD.pro"
+
+[trading]
+mode = "read_only"
+allow_orders = false
+# magic_number = <choose a stable application identifier>
+
+[risk]
+allowed_symbols = []
+# Set explicit demo limits before enabling execution.
+# max_order_volume = "<decimal>"
+# max_bot_positions = <integer>
+# max_total_volume_per_symbol = "<decimal>"
+# max_risk_per_trade = "<amount in account currency>"
+# max_quote_age_ms = <integer>

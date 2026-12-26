@@ -1,15 +1,19 @@
 use crate::{
     bridge,
     config::Config,
+    execution::{MarketIntent, parse_decimal},
+    journal::Journal,
+    risk,
     runtime::{self, Runtime, now_ms},
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow]";
+const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow] | halt | journal | dry-run market-order --symbol <symbol> --side <buy|sell> --volume <decimal> --sl <decimal> [--tp <decimal>] [--config <file>]";
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
     let dir = if args.first().is_some_and(|arg| arg == "--runtime-dir") {
@@ -39,6 +43,31 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         [command, symbol] if command == "quote" => show(&dir, command, Some(symbol)),
         [command] if command == "logs" => logs(&dir, false),
         [command, flag] if command == "logs" && flag == "--follow" => logs(&dir, true),
+        [command] if command == "halt" => {
+            let mut journal = Journal::open(&dir).map_err(|e| e.to_string())?;
+            journal.halt().map_err(|e| e.to_string())?;
+            println!("{}", json!({"halted": true}));
+            Ok(())
+        }
+        [command] if command == "journal" => {
+            if !dir.join("trader.sqlite3").exists() {
+                println!(
+                    "{}",
+                    json!({"state": "unavailable", "reason": "no journal"})
+                );
+                return Ok(());
+            }
+            let journal = Journal::open(&dir).map_err(|e| e.to_string())?;
+            let entries = journal.recent().map_err(|e| e.to_string())?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        [command, operation, rest @ ..] if command == "dry-run" && operation == "market-order" => {
+            dry_run(&dir, rest)
+        }
         [command] if command == "--help" || command == "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -47,10 +76,88 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     }
 }
 
+fn dry_run(dir: &Path, args: &[String]) -> Result<(), String> {
+    let mut options = BTreeMap::new();
+    let (pairs, remainder) = args.as_chunks::<2>();
+    for pair in pairs {
+        let key = pair[0].as_str();
+        if !["--symbol", "--side", "--volume", "--sl", "--tp", "--config"].contains(&key)
+            || options.insert(key, pair[1].as_str()).is_some()
+        {
+            return Err(format!("unknown or repeated option {key}"));
+        }
+    }
+    if !remainder.is_empty() {
+        return Err("each option requires a value".into());
+    }
+    let required = |key| {
+        options
+            .get(key)
+            .copied()
+            .ok_or_else(|| format!("missing {key}"))
+    };
+    let config = Config::load(Path::new(
+        options
+            .get("--config")
+            .copied()
+            .unwrap_or("config/example.toml"),
+    ))?;
+    let intent = MarketIntent {
+        symbol: required("--symbol")?.to_owned(),
+        side: required("--side")?.parse()?,
+        volume: parse_decimal(required("--volume")?)?,
+        stop_loss: parse_decimal(required("--sl")?)?,
+        take_profit: options.get("--tp").map(|v| parse_decimal(v)).transpose()?,
+    };
+    let view = match runtime::read_view(dir) {
+        Ok(view) => Some(view),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("cannot read runtime view: {error}")),
+    };
+    let mut journal = Journal::open(dir).map_err(|e| e.to_string())?;
+    let halted = journal.halted().map_err(|e| e.to_string())?;
+    let unresolved_commands = journal.unresolved_count().map_err(|e| e.to_string())?;
+    let report = risk::evaluate(
+        &config,
+        &intent,
+        risk::Context {
+            view: view.as_ref(),
+            now_ms: now_ms(),
+            halted,
+            unresolved_commands,
+            // The current bridge exposes diagnostic telemetry only.
+            session_accepted: false,
+        },
+    );
+    let report_json = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+    let id = journal
+        .record_dry_run(&intent, &report_json, report.result == "would_submit")
+        .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(
+            &json!({"command_id": id, "intent": intent, "report": report_json})
+        )
+        .map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
 fn show(dir: &Path, command: &str, symbol: Option<&str>) -> Result<(), String> {
     let view = match runtime::read_view(dir) {
         Ok(view) => view,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if command == "status" {
+                let (halted, unresolved) = journal_status(dir)?;
+                println!(
+                    "{}",
+                    json!({
+                        "state": "unavailable", "reason": "no runtime view",
+                        "halted": halted, "unresolved_commands": unresolved, "trading_enabled": false
+                    })
+                );
+                return Ok(());
+            }
             println!(
                 "{}",
                 json!({"state": "unavailable", "reason": "no runtime view"})
@@ -61,16 +168,21 @@ fn show(dir: &Path, command: &str, symbol: Option<&str>) -> Result<(), String> {
     };
     let state = view.state(now_ms());
     let output = match command {
-        "status" => json!({
-            "state": state,
-            "transport_connected": view.connected && state != "stale",
-            "connected_at_ms": view.connected_at_ms,
-            "last_heartbeat_ms": view.last_heartbeat_ms,
-            "updated_at_ms": view.updated_at_ms,
-            "hello": view.hello,
-            "last_quote_time_msc": view.quote.as_ref().map(|q| q.tick_time_msc),
-            "trading_enabled": false
-        }),
+        "status" => {
+            let (halted, unresolved) = journal_status(dir)?;
+            json!({
+                "state": state,
+                "transport_connected": view.connected && state != "stale",
+                "connected_at_ms": view.connected_at_ms,
+                "last_heartbeat_ms": view.last_heartbeat_ms,
+                "updated_at_ms": view.updated_at_ms,
+                "hello": view.hello,
+                "last_quote_time_msc": view.quote.as_ref().map(|q| q.tick_time_msc),
+                "trading_enabled": false,
+                "halted": halted,
+                "unresolved_commands": unresolved
+            })
+        }
         "account" => json!({"state": state, "data": view.account}),
         "positions" => json!({"state": state, "data": view.positions}),
         "orders" => json!({"state": state, "data": view.orders}),
@@ -92,6 +204,17 @@ fn show(dir: &Path, command: &str, symbol: Option<&str>) -> Result<(), String> {
         serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+fn journal_status(dir: &Path) -> Result<(bool, usize), String> {
+    if !dir.join("trader.sqlite3").exists() {
+        return Ok((false, 0));
+    }
+    let journal = Journal::open(dir).map_err(|e| e.to_string())?;
+    Ok((
+        journal.halted().map_err(|e| e.to_string())?,
+        journal.unresolved_count().map_err(|e| e.to_string())?,
+    ))
 }
 
 fn logs(dir: &Path, follow: bool) -> Result<(), String> {

@@ -35,7 +35,7 @@ For a different runtime directory, pass `--runtime-dir <path>` before the comman
 
 The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the complete read-only flow still needs verification in the demo terminal.
 
-See the [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md) and [demo checklist](docs/demo-test-checklist.md).
+See the [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md), [Milestone 2 status](docs/milestone-2-status.md) and [demo checklist](docs/demo-test-checklist.md).
 
 ## Checks
 

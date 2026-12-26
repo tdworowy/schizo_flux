@@ -2,7 +2,10 @@ mod bridge;
 mod cli;
 mod config;
 mod domain;
+mod execution;
+mod journal;
 mod protocol;
+mod risk;
 mod runtime;
 
 fn main() {
