@@ -31,6 +31,21 @@ cargo run -- logs --follow
 
 For a different runtime directory, pass `--runtime-dir <path>` before the command in both terminals. Views report `synchronizing`, `stale`, `disconnected` or `diagnostic_current` as appropriate. A quote's MT5 tick timestamp can remain old when the market is closed.
 
+## Milestone 2 commands
+
+Set `$symbol`, `$side` (`buy` or `sell`), `$volume` and `$stopLoss` to your intended demo values before running the dry-run template. Optionally add `--tp $takeProfit`.
+
+```powershell
+cargo run -- dry-run market-order --config config/example.toml --symbol $symbol --side $side --volume $volume --sl $stopLoss
+cargo run -- journal
+cargo run -- status
+cargo run -- halt
+```
+
+The dry-run records its checks in the SQLite journal under `.runtime`. The current session is diagnostic, so dry-run reports `rejected` at the session check. MT5 preflight is still pending.
+
+`halt` persists the halt flag across restarts. A reset command is not yet available. No current command submits trades.
+
 ## Current limitations
 
 The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the complete read-only flow still needs verification in the demo terminal.
