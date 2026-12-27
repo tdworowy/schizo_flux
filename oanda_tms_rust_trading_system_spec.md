@@ -14,7 +14,7 @@ Build a small, reliable algorithmic-trading system in Rust that communicates wit
 
 Rust is the primary implementation language. A minimal MQL5 Expert Advisor (EA) runs inside MT5 and acts only as a broker/platform adapter: it reads platform state, forwards market/account events, validates and submits requested trade operations, and reports their outcomes.
 
-The first release is infrastructure, not a profitable strategy. It must prove that the system can establish a safe connection, identify the correct demo account, read market/account state, and execute a deliberately requested demo order with an attached stop-loss. Strategy automation and live trading are later work.
+The initial proposal workflow establishes the connection, reads market/account state and presents trade proposals for review. Milestones 2–4 generate and evaluate proposals without submitting broker orders. Controlled demo execution begins in Milestone 5. Live-account trading remains outside scope.
 
 ## 2. Platform constraints and confirmed assumptions
 
@@ -34,6 +34,7 @@ The above are platform facts, not a guarantee of any particular order type, symb
 - Use a local-only communication channel; do not expose an unauthenticated trading port to a network.
 - Make account identity and trading mode explicit and verifiable.
 - Default to read-only operation. Require deliberate configuration to enable demo orders.
+- Present manual, strategy and simulated trade proposals for user review before broker execution is introduced in Milestone 5.
 - Make order lifecycle and uncertain outcomes visible; never blindly retry a trade request.
 - Test all core logic without an active MT5 terminal, then run a small integration suite against a demo terminal.
 
@@ -173,6 +174,8 @@ Do not add a strategy-indicator framework, web framework, message broker or dist
 
 ## 7. Functional requirements
 
+Milestones 2–4 apply local proposal validation and reporting. Broker submission, modification, preflight and broker-event reconciliation requirements apply from Milestone 5. Proposal and simulation records must remain clearly distinguishable from broker orders.
+
 ### FR-01 — Startup configuration
 
 - Load configuration from a TOML file and environment variables.
@@ -268,6 +271,8 @@ These commands must not place or modify orders.
 
 ### FR-08 — Dry-run order validation
 
+Milestones 2–4 evaluate proposals locally for user review. Broker preflight and execution eligibility are added in Milestone 5.
+
 Provide a dry-run path that accepts a proposed order and returns:
 
 - normalized symbol and side;
@@ -277,11 +282,13 @@ Provide a dry-run path that accepts a proposed order and returns:
 - symbol constraint checks;
 - risk-limit checks;
 - estimated margin check result when MT5 can provide it;
-- a clear `would_submit` or `rejected` result.
+- a clear `valid_for_review`, `stale` or `rejected` proposal result. Milestone 5 may additionally report `would_submit` after execution checks.
 
 Dry-run must never call `OrderSend`.
 
 ### FR-09 — Demo order execution
+
+Applies to Milestone 5.
 
 For v0.1, support only:
 
@@ -303,6 +310,8 @@ References: [OrderCheck](https://www.mql5.com/en/docs/trading/ordercheck), [Orde
 
 ### FR-10 — Reconciliation
 
+Broker reconciliation applies to Milestone 5. Earlier milestones retain proposal and simulation history.
+
 - On startup and reconnect, request fresh snapshots of account, positions and active orders.
 - Persist all order commands before sending them to the EA.
 - Persist every bridge acknowledgement and trade event.
@@ -313,6 +322,8 @@ References: [OrderCheck](https://www.mql5.com/en/docs/trading/ordercheck), [Orde
 Exactly-once execution across a TCP connection and broker trade server cannot be assumed. The implementation must favour avoiding duplicate orders over automatically retrying uncertain requests.
 
 ### FR-11 — Risk controls
+
+Apply relevant local checks to proposals in Milestones 2–4. Execution-time checks apply in Milestone 5.
 
 Implement hard pre-trade gates in Rust and repeat basic validation in the EA:
 
@@ -334,12 +345,16 @@ All numerical risk limits must be explicit configuration values. Do not invent a
 
 ### FR-12 — Ownership of positions
 
+Ownership checks for broker-changing operations apply to Milestone 5.
+
 - Assign a stable MT5 magic number to the application.
 - Manage only positions explicitly identified as belonging to this application.
 - Treat positions from manual trading or other EAs as external. Include their existence in account-level exposure reporting, but do not alter them automatically.
 - Determine whether the OANDA TMS account is netting or hedging and test the selected position-management behaviour on demo before enabling order execution.
 
 ### FR-13 — Persistence and audit trail
+
+Persist proposal reviews from Milestone 2 and simulated results from Milestone 4. Broker command and event records apply to Milestone 5.
 
 Store at least:
 
@@ -405,6 +420,8 @@ All price and volume fields crossing the bridge must be decimal strings, e.g. `"
 
 ### 8.4 Example order command
 
+This command shape is reserved for Milestone 5 broker execution.
+
 ```json
 {
   "protocol_version": 1,
@@ -442,6 +459,8 @@ This is a protocol example only. The symbol, volume and prices must be taken fro
 MQL5 does not provide a general-purpose JSON API comparable to `serde_json`. Select and license-review a small MQL5 JSON parser/serializer or implement a strict parser for the limited protocol schema. Do not write an ad-hoc parser based on unrestricted string splitting. Add protocol conformance tests using saved message fixtures shared by the Rust and MQL5 implementations.
 
 ## 9. Order lifecycle and duplicate prevention
+
+The broker lifecycle and dispatch rules in this section apply to Milestone 5. Earlier milestones track proposal review and simulated outcomes separately.
 
 Use an explicit state machine. Suggested states:
 
@@ -513,6 +532,8 @@ Use a high-entropy secret generated locally. Keep it out of logs, command-line a
 
 ## 11. CLI behaviour
 
+The commands below describe the eventual interface. Milestones 2–4 expose proposal review and simulation commands only. Broker-changing commands are reserved for Milestone 5.
+
 Initial commands:
 
 ```text
@@ -523,11 +544,13 @@ trader quote EURUSD
 trader positions
 trader orders
 trader dry-run market-order --symbol EURUSD --side buy --volume 0.01 --sl 1.08000
+trader proposals
+trader proposal <id>
 trader halt
 trader logs --follow
 ```
 
-For v0.1, there must be no unguarded one-line order command that can operate on a live account. A demo order test should require an explicit command such as `trader demo-test-order ...`, a confirmation prompt displaying the exact account server, demo mode, symbol, volume and protective stop, and a second confirmation token. Disable interactive order entry in non-interactive sessions by default.
+Proposal listing and inspection are planned for Milestone 2. In Milestone 5, a demo order test should require an explicit command such as `trader demo-test-order ...`, a confirmation prompt displaying the exact account server, demo mode, symbol, volume and protective stop, and a second confirmation token. Disable interactive order entry in non-interactive sessions by default. Live-account trading remains outside scope.
 
 ## 12. Logging, diagnostics and observability
 
@@ -555,6 +578,8 @@ For v0.1, there must be no unguarded one-line order command that can operate on 
 
 ### 13.2 Rust integration tests with a fake EA
 
+Broker lifecycle and dispatch scenarios in this suite apply to Milestone 5.
+
 Create a local fake bridge that implements protocol v1. Test:
 
 - successful and rejected handshakes;
@@ -575,6 +600,8 @@ Run only after the fake-bridge suite passes:
 5. Confirm the Rust service receives the expected server/account status and current quote.
 6. Run account, symbol and position snapshots repeatedly; verify data matches MT5.
 7. Run a dry-run order; verify no trade appears in MT5.
+The remaining steps apply only to Milestone 5.
+
 8. Execute one deliberately configured small demo order with a protective stop-loss; verify `OrderCheck`, server retcode, deal/order ticket and final position state.
 9. Close that exact position by ticket and verify the resulting transaction.
 10. Disconnect Rust during a later controlled demo test; verify no new order is submitted while disconnected and no uncertain order is automatically retried.
@@ -606,35 +633,46 @@ Deliver:
 
 Acceptance: displayed values agree with MT5 and continue updating through a controlled disconnect/reconnect.
 
-### Milestone 2 — Safe demo execution
+### Milestone 2 — Manual trade proposals
 
 Deliver:
-- dry-run validation;
-- market buy/sell and close-by-ticket operations;
-- stop-loss and take-profit modification;
-- order lifecycle state machine;
-- SQLite journal and reconciliation;
-- demo-only and risk gates.
+- manual market-trade proposal types and local validation;
+- configured risk checks and clear rejection reasons;
+- SQLite proposal and validation history;
+- CLI views for reviewing proposed trades.
 
-Acceptance: one controlled demo order can be opened with a stop-loss, observed through final trade events, and closed by ticket; unknown outcomes do not cause duplicate orders.
+Acceptance: a user can create and review a proposal with its quote, stop-loss and validation results. No broker orders are submitted.
 
-### Milestone 3 — Strategy interface
+### Milestone 3 — Strategy proposals
 
 Deliver:
 - strategy trait/interface independent of MT5;
 - market-event input model;
 - deterministic unit-test harness;
-- signal-to-order pipeline passing through the same risk and execution gates.
+- signal-to-proposal pipeline using the same local validation as manual proposals;
+- CLI review of strategy proposals and their validation results.
 
-No live account enablement is part of this milestone.
+Acceptance: a deterministic event sequence produces repeatable proposals that the user can inspect. No broker execution is enabled.
 
 ### Milestone 4 — Backtesting and paper simulation
 
-Deliver a Rust backtesting/simulation engine that consumes historical data, models spread/commission/slippage assumptions explicitly, and reuses the domain and strategy interfaces. Compare it with MT5 Strategy Tester data where appropriate. This milestone is intentionally separate from broker execution.
+Deliver a Rust backtesting/simulation engine that consumes historical data, models spread/commission/slippage assumptions explicitly, and reuses the domain and strategy interfaces. Present proposals, simulated outcomes and summary metrics in a CLI report with JSON export. Compare with MT5 Strategy Tester data where appropriate.
 
-## 15. Definition of Done for the initial project
+Acceptance: the user can review reproducible simulated results and the assumptions used. Simulation never submits broker orders.
 
-The initial project is ready for further strategy work when all of the following are true:
+### Milestone 5 — Controlled broker execution
+
+Deliver:
+- explicitly confirmed demo market buy/sell, full close by ticket and SL/TP modification;
+- MT5 preflight, execution-time risk checks and demo-only gates;
+- broker order lifecycle, SQLite execution journal and reconciliation;
+- trade-event handling and recovery of uncertain outcomes.
+
+Acceptance: one controlled demo order can be opened with a stop-loss, observed through final trade events, modified and closed by ticket. Unknown outcomes never cause automatic duplicate orders. Live-account trading remains outside scope.
+
+## 15. Definition of Done
+
+The proposal workflow is ready when the following are true:
 
 - Rust starts and binds only to `127.0.0.1`.
 - The MQL5 EA connects using the documented terminal allowlist.
@@ -642,21 +680,23 @@ The initial project is ready for further strategy work when all of the following
 - The application identifies the expected OANDA TMS demo account and rejects live/unknown accounts for trading.
 - Account, one-symbol quote/metadata, positions and orders are readable.
 - Read-only and dry-run modes cannot call `OrderSend`.
-- A deliberately configured demo order can be submitted only after all guards pass.
-- Order submission, broker acknowledgement and final fill/position state are represented separately.
-- A disconnect cannot cause blind resubmission of an uncertain order.
-- The application persists an auditable command/event history.
+- Manual and strategy proposals show their inputs, validation results and review status.
+- Historical simulation produces reproducible reports with explicit cost assumptions and simulated outcomes.
+- Proposal and simulation history survives restart where applicable.
+- Milestones 2–4 cannot submit, modify or close broker orders.
 - Rust unit and fake-bridge integration tests pass in CI/local builds.
-- A documented manual MT5 demo test passes.
+- A documented read-only MT5 demo test passes.
 
-## 16. Open decisions to resolve during Milestone 0
+Milestone 5 additionally requires controlled demo execution, separate representation of submission, acknowledgement and final fill state, a durable broker audit trail, and reconciliation that prevents automatic resubmission of uncertain orders. A documented manual demo execution test must pass.
+
+## 16. Open decisions
 
 1. What exact symbol will be used for the first demo test, and is it enabled for EA trading on the account?
 2. What account margin mode does the demo account report: netting or hedging?
 3. Does the terminal accept `127.0.0.1` in the allowed-address list and can the EA connect reliably under the OANDA-provided MT5 build?
 4. Which small MQL5 JSON parser/serializer will be used, and is its license acceptable?
-5. Does OANDA TMS demo execution support the chosen market-order and attached SL/TP request shape for the chosen instrument?
-6. Which risk limits should be configured before demo order execution is enabled?
+5. Does OANDA TMS demo execution support the chosen market-order and attached SL/TP request shape for the chosen instrument? Verify in Milestone 5.
+6. Which risk limits should be configured before demo order execution is enabled? Resolve before Milestone 5 execution.
 
 Do not resolve these questions by guessing. Record the observed results in `docs/demo-test-checklist.md`.
 

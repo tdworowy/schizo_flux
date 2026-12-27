@@ -46,6 +46,17 @@ The dry-run records its checks in the SQLite journal under `.runtime`. The curre
 
 `halt` persists the halt flag across restarts. A reset command is not yet available. No current command submits trades.
 
+## Roadmap
+
+| Milestone | Outcome |
+|---|---|
+| [2 — Manual proposals](docs/milestone-2-plan.md) | Review locally validated trade proposals in the CLI |
+| [3 — Strategy proposals](docs/milestone-3-plan.md) | Review deterministic strategy-generated proposals |
+| [4 — Backtesting and paper simulation](docs/milestone-4-plan.md) | Review simulated trades, assumptions and results |
+| [5 — Controlled broker execution](docs/milestone-5-plan.md) | Introduce explicitly confirmed demo orders and reconciliation |
+
+Milestones 2–4 never submit, modify or close broker orders. Live-account trading remains outside scope. The roadmap change does not alter the current CLI behavior.
+
 ## Current limitations
 
 The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the complete read-only flow still needs verification in the demo terminal.

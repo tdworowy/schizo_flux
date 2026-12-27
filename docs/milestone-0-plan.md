@@ -51,4 +51,4 @@ The source of scope and acceptance criteria is [the technical specification](../
 
 ## Deferred work
 
-Read-only snapshots, operator CLI commands and full reconnect handling belong to Milestone 1. Order validation, execution, persistence and reconciliation belong to Milestone 2. Demo order testing and risk-limit selection remain open until the relevant milestone.
+Read-only snapshots, operator CLI commands and full reconnect handling belong to Milestone 1. Local proposal validation and history belong to Milestone 2. Strategy proposals and simulation belong to Milestones 3 and 4. Broker execution, demo order testing and reconciliation belong to Milestone 5.
