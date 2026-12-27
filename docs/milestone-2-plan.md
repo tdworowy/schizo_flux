@@ -10,7 +10,7 @@ Broker order submission, closing and modification, including on demo accounts, b
 
 - The read-only bridge and CLI provide account, symbol, quote, position and order snapshots.
 - The current implementation includes local risk checks, a SQLite command journal, `dry-run`, `journal` and `halt`. See [implementation status](milestone-2-status.md).
-- The current dry-run requires session acceptance and reports rejection while acceptance is pending. Separate proposal review status from future execution eligibility.
+- The implementation now separates local proposal review from future execution eligibility. See the [status](milestone-2-status.md) for verification details.
 
 ## 1. Define trade proposals
 

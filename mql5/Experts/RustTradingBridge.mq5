@@ -244,10 +244,17 @@ bool SendQuote(const string symbol)
    long digits;
    if(!SymbolInfoTick(symbol, tick) || !SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits) ||
       tick.bid <= 0 || tick.ask <= 0 || tick.time_msc <= 0) return true;
+   // Both values use broker server time. Account for the server clock's
+   // second resolution when estimating the age of the last tick.
+   long server_now_upper_ms = (long)TimeTradeServer() * 1000 + 999;
+   string tick_age = "null";
+   if(server_now_upper_ms > 999 && tick.time_msc <= server_now_upper_ms)
+      tick_age = IntegerToString(server_now_upper_ms - tick.time_msc);
    string payload = ObservedPrefix() + ",\"symbol\":" + JsonQuote(symbol) +
       ",\"bid\":" + DecimalText(tick.bid, (int)digits) +
       ",\"ask\":" + DecimalText(tick.ask, (int)digits) +
-      ",\"tick_time_msc\":" + IntegerToString(tick.time_msc) + "}";
+      ",\"tick_time_msc\":" + IntegerToString(tick.time_msc) +
+      ",\"tick_age_ms_at_observation\":" + tick_age + "}";
    return SendEvent("quote", payload);
 }
 

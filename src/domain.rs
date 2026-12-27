@@ -43,6 +43,9 @@ pub struct Quote {
     pub ask: Decimal,
     /// Timestamp supplied by MT5 for the last tick, in milliseconds.
     pub tick_time_msc: u64,
+    /// Estimated tick age in the terminal's server time basis when observed.
+    #[serde(default)]
+    pub tick_age_ms_at_observation: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

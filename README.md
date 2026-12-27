@@ -35,16 +35,21 @@ For a different runtime directory, pass `--runtime-dir <path>` before the comman
 
 Set `$symbol`, `$side` (`buy` or `sell`), `$volume` and `$stopLoss` to your intended demo values before running the dry-run template. Optionally add `--tp $takeProfit`.
 
+For a proposal to pass local review, copy `config/example.toml` to a local config file. Set `trading.magic_number`, `risk.allowed_symbols`, `risk.max_order_volume`, `risk.max_bot_positions`, `risk.max_total_volume_per_symbol`, `risk.max_risk_per_trade` and `risk.max_quote_age_ms` explicitly. Keep `allow_orders = false`. Choose limits appropriate to your own demo account. The example deliberately leaves these limits unset. Use your local config path in the command below.
+
 ```powershell
-cargo run -- dry-run market-order --config config/example.toml --symbol $symbol --side $side --volume $volume --sl $stopLoss
+cargo run -- dry-run market-order --config $configPath --symbol $symbol --side $side --volume $volume --sl $stopLoss
+cargo run -- proposals
+cargo run -- proposal $proposalId
 cargo run -- journal
 cargo run -- status
 cargo run -- halt
+cargo run -- resume
 ```
 
-The dry-run records its checks in the SQLite journal under `.runtime`. The current session is diagnostic, so dry-run reports `rejected` at the session check. MT5 preflight is still pending.
+Set `$configPath` to your local config file and `$proposalId` to the `id` returned by the dry-run. Run the bridge with the same config and matching EA symbol. Recompile the EA after source updates so it reports tick age. The dry-run saves its checks in `.runtime/trader.sqlite3`. `valid_for_review` means the local checks passed, `rejected` identifies failed checks, and `stale` indicates expired or unavailable market data. Saved output preserves the original report and shows the current review state separately.
 
-`halt` persists the halt flag across restarts. A reset command is not yet available. No current command submits trades.
+`halt` persists the local halt flag across restarts. `resume` clears it. Neither command enables trading. No current command submits trades. MT5 trade preflight remains in Milestone 5.
 
 ## Roadmap
 
@@ -55,11 +60,11 @@ The dry-run records its checks in the SQLite journal under `.runtime`. The curre
 | [4 — Backtesting and paper simulation](docs/milestone-4-plan.md) | Review simulated trades, assumptions and results |
 | [5 — Controlled broker execution](docs/milestone-5-plan.md) | Introduce explicitly confirmed demo orders and reconciliation |
 
-Milestones 2–4 never submit, modify or close broker orders. Live-account trading remains outside scope. The roadmap change does not alter the current CLI behavior.
+Milestones 2–4 never submit, modify or close broker orders. Live-account trading remains outside scope.
 
 ## Current limitations
 
-The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the complete read-only flow still needs verification in the demo terminal.
+The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the updated quote-age reporting still needs verification in the demo terminal.
 
 See the [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md), [Milestone 2 status](docs/milestone-2-status.md) and [demo checklist](docs/demo-test-checklist.md).
 

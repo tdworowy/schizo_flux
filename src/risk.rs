@@ -3,57 +3,65 @@ use crate::domain::Quote;
 use crate::execution::{MarketIntent, Side};
 use crate::runtime::View;
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    ValidForReview,
+    Rejected,
+    Stale,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Check {
-    pub name: &'static str,
+    pub name: String,
     pub passed: bool,
     pub detail: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshotContext {
+    pub state: String,
+    pub server: Option<String>,
+    pub connected_at_ms: Option<u64>,
+    pub received_at_ms: BTreeMap<String, u64>,
+    pub last_heartbeat_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
-    pub result: &'static str,
+    pub result: ReviewState,
     pub checks: Vec<Check>,
-    pub margin_check: &'static str,
+    pub margin_check: String,
     pub estimated_risk: Option<String>,
     pub risk_currency: Option<String>,
     pub quote: Option<Quote>,
+    pub evaluated_at_ms: u64,
+    pub valid_until_ms: Option<u64>,
+    pub snapshot: Option<SnapshotContext>,
 }
 
 pub struct Context<'a> {
     pub view: Option<&'a View>,
     pub now_ms: u64,
     pub halted: bool,
-    pub unresolved_commands: usize,
-    /// Supplied by the execution service once session acceptance is implemented.
-    pub session_accepted: bool,
 }
 
 pub fn evaluate(config: &Config, intent: &MarketIntent, context: Context<'_>) -> Report {
     let mut checks = Vec::new();
-    let mut check = |name, passed, detail: &str| {
+    let mut check = |name: &str, passed, detail: &str| {
         checks.push(Check {
-            name,
+            name: name.to_owned(),
             passed,
             detail: detail.to_owned(),
         });
     };
     check(
-        "session",
-        context.session_accepted,
-        "A session must be accepted before execution.",
-    );
-    check(
         "halt",
         !context.halted,
         "New openings require the halt flag to be clear.",
-    );
-    check(
-        "unresolved",
-        context.unresolved_commands == 0,
-        "Unresolved commands block new openings.",
     );
     check(
         "limits",
@@ -117,18 +125,19 @@ pub fn evaluate(config: &Config, intent: &MarketIntent, context: Context<'_>) ->
         quote.is_some_and(|q| q.bid.0 > Decimal::ZERO && q.ask.0 >= q.bid.0),
         "A valid bid and ask are required.",
     );
-    let quote_fresh = quote
+    let quote_age = context.view.and_then(|view| {
+        let received = *view.received_at_ms.get("quote")?;
+        quote?
+            .tick_age_ms_at_observation?
+            .checked_add(context.now_ms.checked_sub(received)?)
+    });
+    let quote_fresh = quote_age
         .zip(config.risk.max_quote_age_ms)
-        .is_some_and(|(q, max_age)| {
-            context
-                .now_ms
-                .checked_sub(q.tick_time_msc)
-                .is_some_and(|age| age <= max_age)
-        });
+        .is_some_and(|(age, max_age)| age <= max_age);
     check(
         "quote_age",
         quote_fresh,
-        "The MT5 tick timestamp must be comparable to UTC and within the configured age.",
+        "The terminal must report a tick age within the configured limit.",
     );
 
     let volume_valid =
@@ -136,7 +145,11 @@ pub fn evaluate(config: &Config, intent: &MarketIntent, context: Context<'_>) ->
             (Some(min), Some(max), Some(step)) if step.0 > Decimal::ZERO => {
                 intent.volume.0 >= min.0
                     && intent.volume.0 <= max.0
-                    && (intent.volume.0 - min.0) % step.0 == Decimal::ZERO
+                    && intent
+                        .volume
+                        .0
+                        .checked_sub(min.0)
+                        .is_some_and(|delta| delta.checked_rem(step.0) == Some(Decimal::ZERO))
             }
             _ => false,
         });
@@ -293,17 +306,54 @@ pub fn evaluate(config: &Config, intent: &MarketIntent, context: Context<'_>) ->
         "Estimated stop-loss risk must fit the configured account-currency limit.",
     );
 
+    let result = if checks.iter().all(|c| c.passed) {
+        ReviewState::ValidForReview
+    } else if context.view.is_some()
+        && quote.is_some()
+        && checks
+            .iter()
+            .all(|c| c.passed || c.name == "snapshot_current" || c.name == "quote_age")
+    {
+        ReviewState::Stale
+    } else {
+        ReviewState::Rejected
+    };
+    let valid_until_ms = if result == ReviewState::ValidForReview {
+        context.view.and_then(|view| {
+            let heartbeat = view
+                .last_heartbeat_ms?
+                .saturating_add(view.heartbeat_timeout_ms);
+            let quote_received = *view.received_at_ms.get("quote")?;
+            let remaining = config
+                .risk
+                .max_quote_age_ms?
+                .checked_sub(quote?.tick_age_ms_at_observation?)?;
+            let quote_expiry = quote_received.saturating_add(remaining);
+            view.received_at_ms
+                .values()
+                .map(|time| time.saturating_add(view.heartbeat_timeout_ms))
+                .chain([heartbeat, quote_expiry])
+                .min()
+        })
+    } else {
+        None
+    };
     Report {
-        result: if checks.iter().all(|c| c.passed) {
-            "would_submit"
-        } else {
-            "rejected"
-        },
+        result,
         checks,
-        margin_check: "unavailable_until_mt5_preflight",
+        margin_check: "not_requested_until_milestone_5".into(),
         estimated_risk: estimate.map(|v| v.to_string()),
         risk_currency: account.map(|a| a.currency.clone()),
         quote: quote.cloned(),
+        evaluated_at_ms: context.now_ms,
+        valid_until_ms,
+        snapshot: context.view.map(|view| SnapshotContext {
+            state: view.state(context.now_ms).into(),
+            server: view.account.as_ref().map(|account| account.server.clone()),
+            connected_at_ms: view.connected_at_ms,
+            received_at_ms: view.received_at_ms.clone(),
+            last_heartbeat_ms: view.last_heartbeat_ms,
+        }),
     }
 }
 
@@ -347,6 +397,7 @@ mod tests {
         }
         view.symbol.as_mut().unwrap().tick_value = Some(parse_decimal("1").unwrap());
         view.quote.as_mut().unwrap().tick_time_msc = 100_000;
+        view.quote.as_mut().unwrap().tick_age_ms_at_observation = Some(10);
         for kind in [
             "account_snapshot",
             "symbol_snapshot",
@@ -371,19 +422,21 @@ mod tests {
             view: Some(view),
             now_ms: 100_001,
             halted: false,
-            unresolved_commands: 0,
-            session_accepted: true,
         }
     }
 
     #[test]
-    fn evaluates_synthetic_order_and_rejects_unaccepted_session() {
+    fn evaluates_synthetic_proposal_without_execution() {
         let (config, view, intent) = setup();
         let report = evaluate(&config, &intent, context(&view));
-        assert_eq!(report.result, "would_submit", "{:?}", report.checks);
-        let mut ctx = context(&view);
-        ctx.session_accepted = false;
-        assert_eq!(evaluate(&config, &intent, ctx).result, "rejected");
+        assert_eq!(
+            report.result,
+            ReviewState::ValidForReview,
+            "{:?}",
+            report.checks
+        );
+        assert_eq!(report.valid_until_ms, Some(100_990));
+        assert_eq!(report.margin_check, "not_requested_until_milestone_5");
     }
 
     #[test]
@@ -402,7 +455,7 @@ mod tests {
                     .any(|check| check.name == name && !check.passed)
             );
         }
-        assert_eq!(report.result, "rejected");
+        assert_eq!(report.result, ReviewState::Rejected);
     }
 
     #[test]
@@ -416,6 +469,62 @@ mod tests {
                 .iter()
                 .any(|c| c.name == "ownership" && !c.passed)
         );
-        assert_eq!(report.result, "rejected");
+        assert_eq!(report.result, ReviewState::Rejected);
+    }
+
+    #[test]
+    fn validates_sell_stops_and_rejects_wrong_side() {
+        let (config, view, mut intent) = setup();
+        intent.side = Side::Sell;
+        intent.stop_loss = parse_decimal("1.09000").unwrap();
+        intent.take_profit = Some(parse_decimal("1.08000").unwrap());
+        assert_eq!(
+            evaluate(&config, &intent, context(&view)).result,
+            ReviewState::ValidForReview
+        );
+        intent.stop_loss = parse_decimal("1.08000").unwrap();
+        let report = evaluate(&config, &intent, context(&view));
+        assert_eq!(report.result, ReviewState::Rejected);
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.name == "stop_distance" && !c.passed)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_limits_and_unexpected_account() {
+        let (mut config, mut view, intent) = setup();
+        config.risk.max_risk_per_trade = None;
+        view.account.as_mut().unwrap().server = "other".into();
+        let report = evaluate(&config, &intent, context(&view));
+        assert_eq!(report.result, ReviewState::Rejected);
+        for name in ["limits", "demo_account", "risk_limit"] {
+            assert!(report.checks.iter().any(|c| c.name == name && !c.passed));
+        }
+    }
+
+    #[test]
+    fn expires_quotes_and_requires_reported_age() {
+        let (config, mut view, intent) = setup();
+        let report = evaluate(
+            &config,
+            &intent,
+            Context {
+                now_ms: 100_991,
+                ..context(&view)
+            },
+        );
+        assert_eq!(report.result, ReviewState::Stale);
+        view.quote.as_mut().unwrap().tick_age_ms_at_observation = None;
+        let report = evaluate(&config, &intent, context(&view));
+        assert_ne!(report.result, ReviewState::ValidForReview);
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.name == "quote_age" && !c.passed)
+        );
     }
 }

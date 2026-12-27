@@ -4,6 +4,7 @@ mod config;
 mod domain;
 mod execution;
 mod journal;
+mod proposal;
 mod protocol;
 mod risk;
 mod runtime;

@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow] | halt | journal | dry-run market-order --symbol <symbol> --side <buy|sell> --volume <decimal> --sl <decimal> [--tp <decimal>] [--config <file>]";
+const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow] | halt | resume | journal | proposals | proposal <id> | dry-run market-order --symbol <symbol> --side <buy|sell> --volume <decimal> --sl <decimal> [--tp <decimal>] [--config <file>]";
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
     let dir = if args.first().is_some_and(|arg| arg == "--runtime-dir") {
@@ -49,6 +49,11 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             println!("{}", json!({"halted": true}));
             Ok(())
         }
+        [command] if command == "resume" => {
+            let mut journal = Journal::open(&dir).map_err(|e| e.to_string())?;
+            journal.resume().map_err(|e| e.to_string())?;
+            print_json(&json!({"halted": false, "trading_enabled": false}))
+        }
         [command] if command == "journal" => {
             if !dir.join("trader.sqlite3").exists() {
                 println!(
@@ -64,6 +69,35 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                 serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?
             );
             Ok(())
+        }
+        [command] if command == "proposals" => {
+            if !dir.join("trader.sqlite3").exists() {
+                return print_json(&json!([]));
+            }
+            let journal = Journal::open(&dir).map_err(|e| e.to_string())?;
+            let proposals = journal.proposals().map_err(|e| e.to_string())?;
+            let halted = journal.halted().map_err(|e| e.to_string())?;
+            let now = now_ms();
+            let live = read_optional_view(&dir)?;
+            print_json(
+                &proposals
+                    .iter()
+                    .map(|p| p.view(now, live.as_ref(), halted))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        [command, id] if command == "proposal" => {
+            if !dir.join("trader.sqlite3").exists() {
+                return Err("no proposal journal".into());
+            }
+            let journal = Journal::open(&dir).map_err(|e| e.to_string())?;
+            let proposal = journal
+                .proposal(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("proposal not found: {id}"))?;
+            let halted = journal.halted().map_err(|e| e.to_string())?;
+            let live = read_optional_view(&dir)?;
+            print_json(&proposal.view(now_ms(), live.as_ref(), halted))
         }
         [command, operation, rest @ ..] if command == "dry-run" && operation == "market-order" => {
             dry_run(&dir, rest)
@@ -109,14 +143,9 @@ fn dry_run(dir: &Path, args: &[String]) -> Result<(), String> {
         stop_loss: parse_decimal(required("--sl")?)?,
         take_profit: options.get("--tp").map(|v| parse_decimal(v)).transpose()?,
     };
-    let view = match runtime::read_view(dir) {
-        Ok(view) => Some(view),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("cannot read runtime view: {error}")),
-    };
+    let view = read_optional_view(dir)?;
     let mut journal = Journal::open(dir).map_err(|e| e.to_string())?;
     let halted = journal.halted().map_err(|e| e.to_string())?;
-    let unresolved_commands = journal.unresolved_count().map_err(|e| e.to_string())?;
     let report = risk::evaluate(
         &config,
         &intent,
@@ -124,21 +153,26 @@ fn dry_run(dir: &Path, args: &[String]) -> Result<(), String> {
             view: view.as_ref(),
             now_ms: now_ms(),
             halted,
-            unresolved_commands,
-            // The current bridge exposes diagnostic telemetry only.
-            session_accepted: false,
         },
     );
-    let report_json = serde_json::to_value(&report).map_err(|e| e.to_string())?;
-    let id = journal
-        .record_dry_run(&intent, &report_json, report.result == "would_submit")
+    let proposal = journal
+        .record_proposal(intent, report)
         .map_err(|e| e.to_string())?;
+    print_json(&proposal.view(now_ms(), view.as_ref(), halted))
+}
+
+fn read_optional_view(dir: &Path) -> Result<Option<runtime::View>, String> {
+    match runtime::read_view(dir) {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read runtime view: {error}")),
+    }
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<(), String> {
     println!(
         "{}",
-        serde_json::to_string_pretty(
-            &json!({"command_id": id, "intent": intent, "report": report_json})
-        )
-        .map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?
     );
     Ok(())
 }

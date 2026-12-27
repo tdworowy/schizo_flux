@@ -1,4 +1,6 @@
 use crate::execution::{MarketIntent, OrderState};
+use crate::proposal::Proposal;
+use crate::risk::{Report, ReviewState};
 use crate::runtime::now_ms;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -49,25 +51,6 @@ impl Journal {
         Ok(Self { connection })
     }
 
-    pub fn create_command(&mut self, kind: &str, intent: &MarketIntent) -> Result<String> {
-        let id = Uuid::new_v4().to_string();
-        let correlation = Uuid::new_v4().to_string();
-        let event = Uuid::new_v4().to_string();
-        let now = now_ms();
-        let payload = serde_json::to_string(intent)?;
-        let tx = self.connection.transaction()?;
-        tx.execute(
-            "INSERT INTO commands VALUES (?1, ?2, ?3, ?4, 'created', ?5, ?5)",
-            params![id, correlation, kind, payload, now],
-        )?;
-        tx.execute(
-            "INSERT INTO events VALUES (?1, ?2, 'created', ?3, '{}')",
-            params![event, id, now],
-        )?;
-        tx.commit()?;
-        Ok(id)
-    }
-
     pub fn transition(
         &mut self,
         id: &str,
@@ -89,10 +72,14 @@ impl Journal {
             }
             return Ok(false);
         }
-        let state: String =
-            tx.query_row("SELECT state FROM commands WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })?;
+        let (state, kind): (String, String) = tx.query_row(
+            "SELECT state, kind FROM commands WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if kind == "proposal" || kind == "dry_run" {
+            return Err("proposal and dry-run records cannot enter the broker lifecycle".into());
+        }
         let current = OrderState::from_str(&state)?;
         if !current.can_transition(next) {
             return Err(format!("invalid transition {current} -> {next}").into());
@@ -116,20 +103,68 @@ impl Journal {
         Ok(true)
     }
 
-    pub fn record_dry_run(
-        &mut self,
-        intent: &MarketIntent,
-        report: &Value,
-        passed: bool,
-    ) -> Result<String> {
-        let id = self.create_command("dry_run", intent)?;
-        let state = if passed {
+    pub fn record_proposal(&mut self, intent: MarketIntent, report: Report) -> Result<Proposal> {
+        let state = if report.result == ReviewState::ValidForReview {
             OrderState::Validated
         } else {
             OrderState::Rejected
         };
-        self.transition(&id, state, &Uuid::new_v4().to_string(), report)?;
-        Ok(id)
+        let proposal = Proposal {
+            id: Uuid::new_v4().to_string(),
+            source: "manual".into(),
+            created_at_ms: report.evaluated_at_ms,
+            intent,
+            report,
+        };
+        let tx = self.connection.transaction()?;
+        insert_command(
+            &tx,
+            &proposal.id,
+            "proposal",
+            &proposal.intent,
+            proposal.created_at_ms,
+        )?;
+        tx.execute(
+            "UPDATE commands SET state = ?1 WHERE id = ?2",
+            params![state.as_str(), proposal.id],
+        )?;
+        tx.execute(
+            "INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                Uuid::new_v4().to_string(),
+                proposal.id,
+                state.as_str(),
+                proposal.created_at_ms,
+                serde_json::to_string(&proposal)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(proposal)
+    }
+
+    pub fn proposals(&self) -> Result<Vec<Proposal>> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.details FROM commands c JOIN events e ON e.command_id = c.id
+             WHERE c.kind = 'proposal' AND e.state IN ('validated', 'rejected')
+             ORDER BY c.created_ms DESC, c.rowid DESC LIMIT 50",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub fn proposal(&self, id: &str) -> Result<Option<Proposal>> {
+        let details: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT e.details FROM commands c JOIN events e ON e.command_id = c.id
+             WHERE c.id = ?1 AND c.kind = 'proposal' AND e.state IN ('validated', 'rejected')",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        details
+            .map(|value| Ok(serde_json::from_str(&value)?))
+            .transpose()
     }
 
     pub fn halted(&self) -> Result<bool> {
@@ -146,10 +181,18 @@ impl Journal {
         Ok(())
     }
 
+    pub fn resume(&mut self) -> Result<()> {
+        self.connection.execute(
+            "UPDATE control SET halted = 0, updated_ms = ?1 WHERE id = 1",
+            [now_ms()],
+        )?;
+        Ok(())
+    }
+
     pub fn unresolved_count(&self) -> Result<usize> {
         let mut statement = self
             .connection
-            .prepare("SELECT state FROM commands WHERE kind != 'dry_run'")?;
+            .prepare("SELECT state FROM commands WHERE kind NOT IN ('dry_run', 'proposal')")?;
         let states = statement.query_map([], |row| row.get::<_, String>(0))?;
         let mut count = 0;
         for state in states {
@@ -163,7 +206,7 @@ impl Journal {
     pub fn recover_uncertain(&mut self) -> Result<usize> {
         let ids = {
             let mut statement = self.connection.prepare(
-                "SELECT id FROM commands WHERE kind != 'dry_run' AND state IN ('dispatching', 'sent')"
+                "SELECT id FROM commands WHERE kind NOT IN ('dry_run', 'proposal') AND state IN ('dispatching', 'sent')"
             )?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -225,6 +268,30 @@ impl Journal {
     }
 }
 
+fn insert_command(
+    connection: &Connection,
+    id: &str,
+    kind: &str,
+    intent: &MarketIntent,
+    now: u64,
+) -> Result<()> {
+    connection.execute(
+        "INSERT INTO commands VALUES (?1, ?2, ?3, ?4, 'created', ?5, ?5)",
+        params![
+            id,
+            Uuid::new_v4().to_string(),
+            kind,
+            serde_json::to_string(intent)?,
+            now
+        ],
+    )?;
+    connection.execute(
+        "INSERT INTO events VALUES (?1, ?2, 'created', ?3, '{}')",
+        params![Uuid::new_v4().to_string(), id, now],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,7 +311,10 @@ mod tests {
         };
         {
             let mut journal = Journal::open(&dir).unwrap();
-            let id = journal.create_command("market_order", &intent).unwrap();
+            let id = Uuid::new_v4().to_string();
+            let tx = journal.connection.transaction().unwrap();
+            insert_command(&tx, &id, "market_order", &intent, now_ms()).unwrap();
+            tx.commit().unwrap();
             for state in [OrderState::Validated, OrderState::Dispatching] {
                 journal
                     .transition(&id, state, &Uuid::new_v4().to_string(), &Value::Null)
