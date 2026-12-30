@@ -51,6 +51,44 @@ Set `$configPath` to your local config file and `$proposalId` to the `id` return
 
 `halt` persists the local halt flag across restarts. `resume` clears it. Neither command enables trading. No current command submits trades. MT5 trade preflight remains in Milestone 5.
 
+## Milestone 3 strategy proposals
+
+The included `threshold_cross_v1` strategy is a deterministic example. It proposes a buy when the bid crosses upward through the configured threshold, or a sell when the bid crosses downward. Volume and protective stops come from the configuration. The example parameters are synthetic and are not trading recommendations.
+
+Try a fixed sequence without an MT5 terminal using a separate runtime directory.
+
+```powershell
+cargo run -- --runtime-dir .runtime/replay-demo strategy replay --config config/strategy-example.toml --events examples/threshold-events.jsonl
+cargo run -- --runtime-dir .runtime/replay-demo proposals
+```
+
+Replay records proposals in that directory. Historical events without a matching current runtime quote cannot pass local review. Repeating the same inputs returns the stored proposal with `already_recorded = true`. Replay does not change the live polling cursor.
+
+For current quotes, copy `config/strategy-example.toml` to a local file such as `config/strategy-local.toml`. Set the symbol, strategy parameters and explicit risk limits as described in Milestone 2. Keep `allow_orders = false`. Run the bridge with the same config and matching EA symbol.
+
+```powershell
+cargo run -- run --config config/strategy-local.toml
+```
+
+In another terminal, watch for proposals and review them.
+
+```powershell
+cargo run -- strategy watch --config config/strategy-local.toml
+```
+
+In a third terminal, use the returned proposal ID for inspection.
+
+```powershell
+cargo run -- proposals
+cargo run -- proposal $proposalId
+```
+
+`watch` prints new proposals and waits while the runtime view is unavailable. Stop it with Ctrl+C. `strategy poll --config <file>` processes one current quote. `strategy reset --config <file>` clears that strategy's polling cursor while preserving proposal history.
+
+The watcher samples the latest quote once per second. It can miss crossings between samples. A session change or a gap longer than `max_event_gap_ms` resets the crossing baseline. Repeated ticks produce no new proposal. All signals use the same local checks as manual proposals, and every proposal remains unsubmitted.
+
+See the [Milestone 3 status](docs/milestone-3-status.md) for verification details and the [event format](docs/milestone-3-status.md#event-format).
+
 ## Roadmap
 
 | Milestone | Outcome |

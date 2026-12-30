@@ -1,0 +1,32 @@
+# Synthetic threshold example for replay. Set your own parameters and local
+# risk limits before reviewing proposals against a demo terminal.
+[bridge]
+heartbeat_interval_ms = 2000
+heartbeat_timeout_ms = 10000
+
+[account]
+expected_server = "OANDATMS-MT5"
+
+[market]
+symbol = "EURUSD.pro"
+
+[trading]
+mode = "read_only"
+allow_orders = false
+# magic_number = <positive integer>
+
+[risk]
+allowed_symbols = ["EURUSD.pro"]
+max_order_volume = "100.0"
+max_bot_positions = 1000
+max_total_volume_per_symbol = "100"
+max_risk_per_trade = "20000"
+max_quote_age_ms = 20
+
+[strategy]
+threshold = "1.08455"
+side = "buy"
+volume = "0.10"
+stop_loss = "1.08000"
+take_profit = "2.08000"
+max_event_gap_ms = 30000

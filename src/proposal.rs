@@ -10,6 +10,8 @@ pub struct Proposal {
     pub created_at_ms: u64,
     pub intent: MarketIntent,
     pub report: Report,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::strategy::Origin>,
 }
 
 #[derive(Serialize)]

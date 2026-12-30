@@ -12,6 +12,8 @@ pub struct Config {
     pub trading: Trading,
     #[serde(default)]
     pub risk: Risk,
+    #[serde(default)]
+    pub strategy: Option<crate::strategy::ThresholdConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +83,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if let Some(strategy) = &self.strategy {
+            strategy.validate()?;
+        }
         if self.account.expected_server.trim().is_empty() || self.market.symbol.trim().is_empty() {
             return Err("expected_server and market.symbol must be set".into());
         }

@@ -3,3 +3,4 @@
 /mql5/Experts/*.log
 .idea
 /.runtime
+/config/*-local.toml

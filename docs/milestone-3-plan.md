@@ -4,6 +4,8 @@
 
 Add a deterministic strategy interface that produces reviewable trade proposals. The user sees the proposals in the CLI and can inspect the reasons for acceptance or rejection. No broker orders are submitted.
 
+See the [implementation status](milestone-3-status.md) for the available commands and verification results.
+
 ## Steps
 
 1. Define a Rust market-event model and strategy interface independent of MT5. Include the event timestamp, symbol and relevant quote data.

@@ -2,7 +2,10 @@ use crate::execution::{MarketIntent, OrderState};
 use crate::proposal::Proposal;
 use crate::risk::{Report, ReviewState};
 use crate::runtime::now_ms;
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::strategy::{self, MarketEvent, Step};
+use crate::{config::Config, runtime::View};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::error::Error;
 use std::path::Path;
@@ -14,6 +17,12 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 pub struct Journal {
     connection: Connection,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StrategyCursor {
+    connected_at_ms: u64,
+    event: MarketEvent,
 }
 
 impl Journal {
@@ -45,8 +54,18 @@ impl Journal {
                      COMMIT;",
                 )?;
             }
-            1 => {}
+            1 | 2 => {}
             _ => return Err(format!("unsupported journal schema version {version}").into()),
+        }
+        if version < 2 {
+            connection.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS strategy_cursors (
+                     strategy_key TEXT PRIMARY KEY, event TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
         }
         Ok(Self { connection })
     }
@@ -104,42 +123,103 @@ impl Journal {
     }
 
     pub fn record_proposal(&mut self, intent: MarketIntent, report: Report) -> Result<Proposal> {
-        let state = if report.result == ReviewState::ValidForReview {
-            OrderState::Validated
-        } else {
-            OrderState::Rejected
-        };
         let proposal = Proposal {
             id: Uuid::new_v4().to_string(),
             source: "manual".into(),
             created_at_ms: report.evaluated_at_ms,
             intent,
             report,
+            origin: None,
         };
         let tx = self.connection.transaction()?;
-        insert_command(
-            &tx,
-            &proposal.id,
-            "proposal",
-            &proposal.intent,
-            proposal.created_at_ms,
-        )?;
-        tx.execute(
-            "UPDATE commands SET state = ?1 WHERE id = ?2",
-            params![state.as_str(), proposal.id],
-        )?;
-        tx.execute(
-            "INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                Uuid::new_v4().to_string(),
-                proposal.id,
-                state.as_str(),
-                proposal.created_at_ms,
-                serde_json::to_string(&proposal)?
-            ],
-        )?;
+        insert_proposal(&tx, &proposal)?;
         tx.commit()?;
         Ok(proposal)
+    }
+
+    pub fn record_strategy(&mut self, proposal: &Proposal) -> Result<(Proposal, bool)> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let result = insert_or_get_strategy(&tx, proposal)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn poll_strategy(
+        &mut self,
+        config: &Config,
+        event: &MarketEvent,
+        live: &View,
+        now: u64,
+    ) -> Result<(Step, bool)> {
+        if live.state(now) != "diagnostic_current" {
+            return Err("strategy poll requires a current runtime view".into());
+        }
+        let session = live
+            .connected_at_ms
+            .ok_or("missing runtime session timestamp")?;
+        let strategy = config
+            .strategy
+            .as_ref()
+            .ok_or("missing [strategy] configuration")?;
+        let key = strategy.cursor_key(&event.symbol);
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT event FROM strategy_cursors WHERE strategy_key = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let previous: Option<StrategyCursor> = previous
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?;
+        let halted: bool = tx.query_row("SELECT halted FROM control WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
+        let same_session = previous
+            .as_ref()
+            .is_some_and(|p| p.connected_at_ms == session);
+        let prior_event = previous.as_ref().filter(|_| same_session).map(|p| &p.event);
+        let mut step = strategy::step(config, prior_event, event, Some(live), now, halted)?;
+        if previous.is_some() && !same_session {
+            step.reason = Some("session_reset");
+        }
+        if let Some(proposal) = step.proposal.as_ref() {
+            let (stored, already_recorded) = insert_or_get_strategy(&tx, proposal)?;
+            step.proposal = Some(stored);
+            step.already_recorded = already_recorded;
+        }
+        if step.decision != "duplicate" {
+            tx.execute(
+                "INSERT INTO strategy_cursors VALUES (?1, ?2)
+                 ON CONFLICT(strategy_key) DO UPDATE SET event = excluded.event",
+                params![
+                    key,
+                    serde_json::to_string(&StrategyCursor {
+                        connected_at_ms: session,
+                        event: event.clone(),
+                    })?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok((step, halted))
+    }
+
+    pub fn reset_strategy(&mut self, config: &Config) -> Result<bool> {
+        let strategy = config
+            .strategy
+            .as_ref()
+            .ok_or("missing [strategy] configuration")?;
+        let key = strategy.cursor_key(&config.market.symbol);
+        Ok(self.connection.execute(
+            "DELETE FROM strategy_cursors WHERE strategy_key = ?1",
+            [key],
+        )? > 0)
     }
 
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
@@ -266,6 +346,67 @@ impl Journal {
         }
         Ok(result)
     }
+}
+
+fn insert_or_get_strategy(
+    connection: &Connection,
+    proposal: &Proposal,
+) -> Result<(Proposal, bool)> {
+    if proposal.origin.is_none() {
+        return Err("strategy proposal requires an origin".into());
+    }
+    let existing: Option<String> = connection
+        .query_row(
+            "SELECT e.details FROM commands c JOIN events e ON e.command_id = c.id
+         WHERE c.id = ?1 AND c.kind = 'proposal' AND e.state IN ('validated', 'rejected')",
+            [&proposal.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(details) = existing {
+        let stored: Proposal = serde_json::from_str(&details)?;
+        if !stored
+            .origin
+            .as_ref()
+            .zip(proposal.origin.as_ref())
+            .is_some_and(|(stored, incoming)| stored.same_input(incoming))
+        {
+            return Err("proposal identifier collision".into());
+        }
+        return Ok((stored, true));
+    }
+    insert_proposal(connection, proposal)?;
+    Ok((proposal.clone(), false))
+}
+
+fn insert_proposal(connection: &Connection, proposal: &Proposal) -> Result<()> {
+    let state = if proposal.report.result == ReviewState::ValidForReview {
+        OrderState::Validated
+    } else {
+        OrderState::Rejected
+    };
+    insert_command(
+        connection,
+        &proposal.id,
+        "proposal",
+        &proposal.intent,
+        proposal.created_at_ms,
+    )?;
+    connection.execute(
+        "UPDATE commands SET state = ?1 WHERE id = ?2",
+        params![state.as_str(), proposal.id],
+    )?;
+    connection.execute(
+        "INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            Uuid::new_v4().to_string(),
+            proposal.id,
+            state.as_str(),
+            proposal.created_at_ms,
+            serde_json::to_string(proposal)?
+        ],
+    )?;
+    Ok(())
 }
 
 fn insert_command(

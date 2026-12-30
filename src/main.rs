@@ -8,6 +8,7 @@ mod proposal;
 mod protocol;
 mod risk;
 mod runtime;
+mod strategy;
 
 fn main() {
     if let Err(error) = cli::run(std::env::args().skip(1).collect()) {
