@@ -74,24 +74,32 @@ fn strategy_poll_replay_and_review_are_durable_and_deduplicated() {
         .join(format!("strategy-cli-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.toml");
-    let text = include_str!("../config/strategy-example.toml")
-        .replace("threshold = \"1.08455\"", "threshold = \"1.08450\"")
-        .replace("# magic_number = <positive integer>", "magic_number = 42")
-        .replace("allowed_symbols = []", "allowed_symbols = [\"EURUSD.pro\"]")
-        .replace(
-            "# max_order_volume = \"<decimal>\"",
-            "max_order_volume = \"1\"",
-        )
-        .replace("# max_bot_positions = <integer>", "max_bot_positions = 2")
-        .replace(
-            "# max_total_volume_per_symbol = \"<decimal>\"",
-            "max_total_volume_per_symbol = \"2\"",
-        )
-        .replace(
-            "# max_risk_per_trade = \"<account currency amount>\"",
-            "max_risk_per_trade = \"100\"",
-        )
-        .replace("# max_quote_age_ms = <integer>", "max_quote_age_ms = 60000");
+    let text = r#"
+[bridge]
+heartbeat_interval_ms = 2000
+heartbeat_timeout_ms = 60000
+[account]
+expected_server = "OANDATMS-MT5"
+[market]
+symbol = "EURUSD.pro"
+[trading]
+mode = "read_only"
+allow_orders = false
+magic_number = 42
+[risk]
+allowed_symbols = ["EURUSD.pro"]
+max_order_volume = "1"
+max_bot_positions = 2
+max_total_volume_per_symbol = "2"
+max_risk_per_trade = "100"
+max_quote_age_ms = 60000
+[strategy]
+threshold = "1.08450"
+side = "buy"
+volume = "0.10"
+stop_loss = "1.08000"
+max_event_gap_ms = 30000
+"#;
     std::fs::write(&config, text).unwrap();
     let config = config.to_str().unwrap();
     let now = now_ms();

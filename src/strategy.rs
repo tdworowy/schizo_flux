@@ -20,6 +20,23 @@ pub struct MarketEvent {
     pub ask: Decimal,
 }
 
+pub fn load_events(path: &std::path::Path) -> Result<Vec<MarketEvent>, String> {
+    let contents = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut events = Vec::new();
+    for (line, text) in contents.lines().enumerate() {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let event = serde_json::from_str(text)
+            .map_err(|e| format!("{} line {}: {e}", path.display(), line + 1))?;
+        events.push(event);
+    }
+    if events.is_empty() {
+        return Err("events file is empty".into());
+    }
+    Ok(events)
+}
+
 impl From<&Quote> for MarketEvent {
     fn from(quote: &Quote) -> Self {
         Self {
@@ -33,7 +50,7 @@ impl From<&Quote> for MarketEvent {
 }
 
 impl MarketEvent {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.symbol.trim().is_empty()
             || self.observed_at_ms == 0
             || self.tick_time_msc == 0
@@ -45,7 +62,7 @@ impl MarketEvent {
         Ok(())
     }
 
-    fn same_tick(&self, other: &Self) -> bool {
+    pub(crate) fn same_tick(&self, other: &Self) -> bool {
         self.symbol == other.symbol
             && self.tick_time_msc == other.tick_time_msc
             && self.bid == other.bid

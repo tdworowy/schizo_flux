@@ -1,0 +1,16 @@
+# Synthetic assumptions in the specified account currency.
+currency = "PLN"
+initial_balance = "10000"
+spread_mode = "recorded"
+# For fixed_ticks mode, also set spread_ticks = 2.
+slippage_ticks = 1
+commission_per_lot_per_side = "1"
+
+[instrument]
+tick_size = "0.00001"
+tick_value_per_lot = "1"
+point = "0.00001"
+stops_level_points = 0
+volume_min = "0.01"
+volume_max = "10"
+volume_step = "0.01"

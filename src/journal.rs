@@ -2,6 +2,7 @@ use crate::execution::{MarketIntent, OrderState};
 use crate::proposal::Proposal;
 use crate::risk::{Report, ReviewState};
 use crate::runtime::now_ms;
+use crate::simulation::SimulationReport;
 use crate::strategy::{self, MarketEvent, Step};
 use crate::{config::Config, runtime::View};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -54,7 +55,7 @@ impl Journal {
                      COMMIT;",
                 )?;
             }
-            1 | 2 => {}
+            1..=3 => {}
             _ => return Err(format!("unsupported journal schema version {version}").into()),
         }
         if version < 2 {
@@ -64,6 +65,17 @@ impl Journal {
                      strategy_key TEXT PRIMARY KEY, event TEXT NOT NULL
                  );
                  PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if version < 3 {
+            connection.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS simulation_runs (
+                     id TEXT PRIMARY KEY, input_reference TEXT NOT NULL,
+                     symbol TEXT NOT NULL, summary TEXT NOT NULL, report TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
         }
@@ -144,6 +156,74 @@ impl Journal {
         let result = insert_or_get_strategy(&tx, proposal)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    pub fn save_simulation(&mut self, report: &SimulationReport) -> Result<bool> {
+        let encoded = serde_json::to_string(report)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT report FROM simulation_runs WHERE id = ?1",
+                [&report.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            if existing != encoded {
+                return Err("simulation identifier collision".into());
+            }
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO simulation_runs VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                report.id,
+                report.input_reference,
+                report.symbol,
+                serde_json::to_string(&report.summary)?,
+                encoded
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn simulation(&self, id: &str) -> Result<Option<SimulationReport>> {
+        let encoded: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT report FROM simulation_runs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        encoded
+            .map(|value| Ok(serde_json::from_str(&value)?))
+            .transpose()
+    }
+
+    pub fn simulations(&self) -> Result<Vec<Value>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, input_reference, symbol, summary FROM simulation_runs ORDER BY rowid DESC LIMIT 50",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, input_reference, symbol, summary) = row?;
+            Ok(
+                json!({"id": id, "input_reference": input_reference, "symbol": symbol,
+                "summary": serde_json::from_str::<Value>(&summary)?}),
+            )
+        })
+        .collect()
     }
 
     pub fn poll_strategy(
@@ -437,6 +517,49 @@ fn insert_command(
 mod tests {
     use super::*;
     use crate::execution::{Side, parse_decimal};
+
+    #[test]
+    fn upgrades_version_two_without_losing_state() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("journal-migration-{}", Uuid::new_v4()));
+        {
+            let mut journal = Journal::open(&dir).unwrap();
+            journal.halt().unwrap();
+            journal
+                .connection
+                .execute(
+                    "INSERT INTO strategy_cursors VALUES ('test-key', 'test-event')",
+                    [],
+                )
+                .unwrap();
+            journal
+                .connection
+                .execute_batch("DROP TABLE simulation_runs; PRAGMA user_version = 2;")
+                .unwrap();
+        }
+        {
+            let journal = Journal::open(&dir).unwrap();
+            assert!(journal.halted().unwrap());
+            assert!(journal.simulations().unwrap().is_empty());
+            let version: u32 = journal
+                .connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 3);
+            let cursor: String = journal
+                .connection
+                .query_row(
+                    "SELECT event FROM strategy_cursors WHERE strategy_key = 'test-key'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(cursor, "test-event");
+        }
+        std::fs::remove_file(dir.join("trader.sqlite3")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn persists_halt_and_uncertain_commands() {

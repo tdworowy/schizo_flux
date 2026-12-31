@@ -8,6 +8,7 @@ mod proposal;
 mod protocol;
 mod risk;
 mod runtime;
+mod simulation;
 mod strategy;
 
 fn main() {

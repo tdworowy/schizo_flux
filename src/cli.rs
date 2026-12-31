@@ -5,6 +5,7 @@ use crate::{
     journal::Journal,
     risk,
     runtime::{self, Runtime, now_ms},
+    simulation,
     strategy::{self, MarketEvent},
 };
 use serde_json::json;
@@ -14,7 +15,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow] | halt | resume | journal | proposals | proposal <id> | dry-run market-order --symbol <symbol> --side <buy|sell> --volume <decimal> --sl <decimal> [--tp <decimal>] [--config <file>] | strategy poll|watch|reset --config <file> | strategy replay --config <file> --events <jsonl>";
+const USAGE: &str = "usage: trader [--runtime-dir <path>] run --config <file> | status | account | quote <symbol> | positions | orders | logs [--follow] | halt | resume | journal | proposals | proposal <id> | dry-run market-order --symbol <symbol> --side <buy|sell> --volume <decimal> --sl <decimal> [--tp <decimal>] [--config <file>] | strategy poll|watch|reset --config <file> | strategy replay --config <file> --events <jsonl> | simulate run --config <file> --settings <file> --events <jsonl> [--json <new-file>] | simulate reports | simulate report <id> [--json <new-file>]";
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
     let dir = if args.first().is_some_and(|arg| arg == "--runtime-dir") {
@@ -103,6 +104,9 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         [command, operation, rest @ ..] if command == "dry-run" && operation == "market-order" => {
             dry_run(&dir, rest)
         }
+        [command, operation, rest @ ..] if command == "simulate" => {
+            simulation_command(&dir, operation, rest)
+        }
         [command, operation, flag, path]
             if command == "strategy"
                 && flag == "--config"
@@ -161,19 +165,7 @@ fn strategy_command(
     }
 
     let path = events.ok_or("missing events file")?;
-    let contents = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut input = Vec::new();
-    for (line, text) in contents.lines().enumerate() {
-        if text.trim().is_empty() {
-            continue;
-        }
-        let event: MarketEvent = serde_json::from_str(text)
-            .map_err(|e| format!("{} line {}: {e}", path.display(), line + 1))?;
-        input.push(event);
-    }
-    if input.is_empty() {
-        return Err("events file is empty".into());
-    }
+    let input = strategy::load_events(path)?;
     // Validate the entire sequence before writing any proposals.
     let mut previous: Option<&MarketEvent> = None;
     let mut last_observed = 0;
@@ -237,6 +229,128 @@ fn watch_strategy(dir: &Path, config: &Config) -> Result<(), String> {
             }
         }
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn simulation_command(dir: &Path, operation: &str, args: &[String]) -> Result<(), String> {
+    match (operation, args) {
+        ("reports", []) => {
+            if !dir.join("trader.sqlite3").exists() {
+                return print_json(&json!([]));
+            }
+            let journal = Journal::open(dir).map_err(|e| e.to_string())?;
+            print_json(&journal.simulations().map_err(|e| e.to_string())?)
+        }
+        ("report", [id]) | ("report", [id, _ , _])
+            if args.len() == 1 || args.get(1).is_some_and(|flag| flag == "--json") =>
+        {
+            if !dir.join("trader.sqlite3").exists() {
+                return Err("no simulation journal".into());
+            }
+            let journal = Journal::open(dir).map_err(|e| e.to_string())?;
+            let report = journal.simulation(id).map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("simulation not found: {id}"))?;
+            if let Some(path) = args.get(2) {
+                export_simulation(&report, Path::new(path))?;
+            }
+            print_simulation(&report);
+            Ok(())
+        }
+        ("run", _) => {
+            let mut options = BTreeMap::new();
+            let (pairs, remainder) = args.as_chunks::<2>();
+            if !remainder.is_empty() {
+                return Err("each simulation option requires a value".into());
+            }
+            for pair in pairs {
+                let key = pair[0].as_str();
+                if !["--config", "--settings", "--events", "--json"].contains(&key)
+                    || options.insert(key, pair[1].as_str()).is_some()
+                {
+                    return Err(format!("unknown or repeated simulation option {key}"));
+                }
+            }
+            let required = |key| options.get(key).copied().ok_or_else(|| format!("missing {key}"));
+            let config = Config::load(Path::new(required("--config")?))?;
+            let settings = simulation::Settings::load(Path::new(required("--settings")?))?;
+            let events = strategy::load_events(Path::new(required("--events")?))?;
+            let report = simulation::run(&config, &settings, &events)?;
+            let mut journal = Journal::open(dir).map_err(|e| e.to_string())?;
+            journal.save_simulation(&report).map_err(|e| e.to_string())?;
+            if let Some(path) = options.get("--json") {
+                export_simulation(&report, Path::new(path))?;
+            }
+            print_simulation(&report);
+            Ok(())
+        }
+        _ => Err("usage: simulate run --config <file> --settings <file> --events <jsonl> [--json <new-file>] | simulate reports | simulate report <id> [--json <new-file>]".into()),
+    }
+}
+
+fn export_simulation(report: &simulation::SimulationReport, path: &Path) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.write_all(b"\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn print_simulation(report: &simulation::SimulationReport) {
+    let s = &report.summary;
+    println!(
+        "Simulation {}  {}  {}",
+        report.id, report.symbol, report.strategy_name
+    );
+    println!(
+        "Input {}  events {}",
+        report.input_reference, report.event_count
+    );
+    println!(
+        "Currency {}  balance {} → {}  equity {}",
+        report.settings.currency, s.starting_balance.0, s.ending_balance.0, s.ending_equity.0
+    );
+    println!("Net P&L {}  max drawdown {}", s.net_pnl.0, s.max_drawdown.0);
+    println!(
+        "Signals {}  rejected {}  closed {}  open {}  wins {}  losses {}",
+        s.signals,
+        s.rejected,
+        s.closed_positions,
+        s.open_positions,
+        s.winning_positions,
+        s.losing_positions
+    );
+    for decision in &report.decisions {
+        let failed = decision
+            .review
+            .checks
+            .iter()
+            .chain(&decision.modeled_checks)
+            .filter(|c| !c.passed)
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "  Event {} {:?} {}  position {:?}  failed [{}]",
+            decision.event_index,
+            decision.intent.side,
+            decision.intent.volume.0,
+            decision.position_id,
+            failed
+        );
+    }
+    for fill in &report.fills {
+        println!(
+            "  Position {} {:?} at {}  commission {}  net {:?}",
+            fill.position_id,
+            fill.kind,
+            fill.price.0,
+            fill.commission.0,
+            fill.closed_net_pnl.as_ref().map(|p| p.0)
+        );
     }
 }
 

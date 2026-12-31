@@ -89,6 +89,19 @@ The watcher samples the latest quote once per second. It can miss crossings betw
 
 See the [Milestone 3 status](docs/milestone-3-status.md) for verification details and the [event format](docs/milestone-3-status.md#event-format).
 
+For an example ending in manual demo entry, see the [manual trade-entry workflow](docs/manual-entry-workflow.md).
+
+## Milestone 4 simulation
+
+Run the synthetic historical example without MT5.
+
+```powershell
+cargo run -- --runtime-dir .runtime/simulation simulate run --config config/simulation-strategy.example.toml --settings config/simulation-settings.example.toml --events examples/simulation-events.jsonl
+cargo run -- --runtime-dir .runtime/simulation simulate reports
+```
+
+Use `simulate report <id> --json <new-file>` to export a saved report. See the [simulation guide](docs/milestone-4-status.md) for assumptions, limitations and commands.
+
 ## Roadmap
 
 | Milestone | Outcome |
@@ -104,7 +117,7 @@ Milestones 2–4 never submit, modify or close broker orders. Live-account tradi
 
 The hello acknowledgement requests diagnostic telemetry and reports session authorization as pending. The full Milestone 0 session acceptance criteria remain open. No trade submission or modification is implemented. The EA has been compiled, and the updated quote-age reporting still needs verification in the demo terminal.
 
-See the [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md), [Milestone 2 status](docs/milestone-2-status.md) and [demo checklist](docs/demo-test-checklist.md).
+See the [architecture](docs/architecture.md), [development conventions](docs/development.md), [protocol](docs/protocol.md), [Milestone 1 plan](docs/milestone-1-plan.md), [Milestone 2 status](docs/milestone-2-status.md) and [demo checklist](docs/demo-test-checklist.md).
 
 ## Checks
 
