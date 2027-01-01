@@ -1,6 +1,6 @@
 # Milestone 3 implementation status
 
-The strategy-proposal workflow is implemented. Strategy output is limited to local proposals and no-action decisions. Broker execution remains assigned to [Milestone 5](milestone-5-plan.md).
+The strategy-proposal workflow is implemented. Strategy output is limited to local proposals and no-action decisions. Broker execution remains assigned to [Milestone 7](milestone-7-plan.md).
 
 ## Implemented
 

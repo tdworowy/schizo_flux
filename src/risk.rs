@@ -341,7 +341,7 @@ pub fn evaluate(config: &Config, intent: &MarketIntent, context: Context<'_>) ->
     Report {
         result,
         checks,
-        margin_check: "not_requested_until_milestone_5".into(),
+        margin_check: "not_requested_until_milestone_7".into(),
         estimated_risk: estimate.map(|v| v.to_string()),
         risk_currency: account.map(|a| a.currency.clone()),
         quote: quote.cloned(),
@@ -436,7 +436,7 @@ mod tests {
             report.checks
         );
         assert_eq!(report.valid_until_ms, Some(100_990));
-        assert_eq!(report.margin_check, "not_requested_until_milestone_5");
+        assert_eq!(report.margin_check, "not_requested_until_milestone_7");
     }
 
     #[test]

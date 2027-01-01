@@ -9,7 +9,7 @@ This guide describes the patterns used in the current Rust and MQL5 code. Read t
 - Pass configuration, runtime views, timestamps and halt state into evaluation functions. This keeps local checks and strategy decisions testable with fixed inputs.
 - Keep strategy decisions separate from persistence. `Strategy::evaluate` returns a signal, no action or a duplicate. The workflow adds validation and the journal stores the result.
 - Use `MarketIntent` for proposed market trades and `Report` for validation results. Route new proposal sources through `risk::evaluate`.
-- Keep broker-changing operations outside the current proposal workflow. Milestone 5 owns execution work.
+- Keep broker-changing operations outside the current proposal workflow. Milestone 7 owns execution work.
 
 ## Types and serialization
 

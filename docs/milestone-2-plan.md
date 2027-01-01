@@ -4,7 +4,7 @@
 
 Build a local trade-proposal workflow on top of the read-only bridge. A user can enter a proposed market trade, see the validation results and review it in the CLI. All proposals remain informational through Milestone 4.
 
-Broker order submission, closing and modification, including on demo accounts, belong to [Milestone 5](milestone-5-plan.md). MT5 trade preflight and broker lifecycle reconciliation also move to that milestone.
+Broker order submission, closing and modification, including on demo accounts, belong to [Milestone 7](milestone-7-plan.md). MT5 trade preflight and broker lifecycle reconciliation also move to that milestone.
 
 ## Starting point
 

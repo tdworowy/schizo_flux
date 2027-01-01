@@ -1,6 +1,6 @@
 # Architecture
 
-Schizo Flux is a Rust CLI and a read-only MQL5 Expert Advisor (EA) for reviewing trade proposals against MT5 demo-account data. Milestones 2 and 3 generate local proposals. Broker execution is reserved for Milestone 5.
+Schizo Flux is a Rust CLI and a read-only MQL5 Expert Advisor (EA) for reviewing trade proposals against MT5 demo-account data. Milestones 2 and 3 generate local proposals. Broker execution is reserved for Milestone 7.
 
 ## Components and data flow
 

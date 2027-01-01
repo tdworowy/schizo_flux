@@ -1,6 +1,6 @@
 # Milestone 2 implementation status
 
-Milestone 2 implements the local manual-proposal workflow. Broker execution, including demo orders, remains assigned to [Milestone 5](milestone-5-plan.md).
+Milestone 2 implements the local manual-proposal workflow. Broker execution, including demo orders, remains assigned to [Milestone 7](milestone-7-plan.md).
 
 ## Implemented
 
@@ -23,4 +23,4 @@ Follow the [README](../README.md#milestone-2-commands) to configure local limits
 - [x] Updated EA compiled in MetaEditor with zero errors and warnings.
 - [ ] Verify tick-age estimates and the complete proposal flow against the OANDA demo terminal using the updated EA.
 
-The risk estimate uses the reported tick size and value. It is an estimate in the reported account currency and needs demo-terminal verification. Broker preflight, margin checks, order submission, closing, modification and broker reconciliation remain in Milestone 5. No current command submits trades.
+The risk estimate uses the reported tick size and value. It is an estimate in the reported account currency and needs demo-terminal verification. Broker preflight, margin checks, order submission, closing, modification and broker reconciliation remain in Milestone 7. No current command submits trades.

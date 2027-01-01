@@ -2,43 +2,37 @@
 
 ## Goal
 
-Introduce controlled broker execution after the proposal, strategy and simulation milestones. This includes any order sent to an MT5 demo account. Live-account trading remains outside the current project scope.
+Generate candidate strategy definitions from explicit templates and parameter ranges. Users can inspect candidates, run them through Milestone 4 simulation and select a configuration for Milestone 3 proposal watching.
 
-## Prerequisites
+## 1. Define strategy specifications
 
-- Complete the outstanding session acceptance and demo-terminal verification requirements.
-- Confirm account mode, instrument constraints, position ownership and explicit risk limits.
-- Review the proposal and simulation outputs from Milestones 2–4.
+- Introduce a versioned, serializable strategy specification with a template name, parameters and a stable identifier.
+- Support the existing threshold-crossing strategy as the first template. Add a second template only after its event history requirements are defined.
+- Extend the strategy interface and simulation inputs as needed for templates that require a window of events.
+- Keep account risk limits and instrument settings explicit and separate from generated strategy parameters.
 
-## 1. Prepare execution
+## 2. Generate candidates
 
-- Require explicit demo configuration, current account and symbol data, configured risk limits and a clear halt state. Verify ownership before closing or modifying a position.
-- Recheck the proposal against current market conditions. Add MT5 preflight and report its result.
-- Keep proposal review and simulation independent of the execution service.
+- Accept a template and user-provided parameter values or ranges.
+- Enumerate candidates in a deterministic order, validate parameter combinations and deduplicate equivalent definitions.
+- Bound the number of candidates and report skipped combinations with reasons.
+- Save candidate definitions and their generation inputs for later inspection. Preserve existing files when exporting.
 
-## 2. Add broker operations
+## 3. Evaluate and review
 
-- Support market buy/sell, full close by exact ticket and SL/TP modification by exact ticket. Pending-order creation, partial closes and bulk closes remain out of scope.
-- Add an interactive `demo-test-order` flow that displays the server, demo mode, symbol, side, volume and protective stop before confirmation. Disable interactive execution in non-interactive sessions.
-- Return the platform result and subsequent trade events. A submission acknowledgement alone does not establish a fill.
-
-## 3. Extend the journal and lifecycle
-
-- Store the command before dispatch, including correlation ID, expiry, account context, quote and validation result. Record the dispatch boundary and broker results.
-- Track accepted, placed, partially filled, filled, rejected, cancelled and unknown outcomes as applicable. Preserve order, deal and position tickets.
-- Reconcile against fresh snapshots and history after a disconnect or restart. Block potentially duplicate openings while an outcome remains uncertain.
-- Apply repeated and out-of-order events without duplicating fills. Require operator review when evidence is inconclusive.
+- Reuse Milestone 4 to evaluate candidates against the same historical data and cost assumptions.
+- Present candidate parameters, simulation report IDs and comparable metrics in the CLI.
+- Let the user select and export a candidate configuration for the existing watcher.
+- Keep selection explicit. Generation and simulation produce no broker orders.
 
 ## 4. Verify
 
-- Test risk checks, ticket ownership, lifecycle transitions, expiry, disconnects and restart recovery with a fake EA.
-- Compile the EA and complete the read-only and simulation checks first.
-- Run one deliberately confirmed demo order with a protective stop. Verify its final state, modify SL/TP and close the exact owned ticket.
-- Record the results and any unresolved differences in the demo checklist.
+- Test repeatability, invalid ranges, candidate limits, deduplication and configuration round trips.
+- Verify that generated candidates use the same local checks and simulation assumptions as manually written strategies.
+- Test that a selected candidate can be loaded by the proposal watcher.
 
 ## Acceptance criteria
 
-- A deliberately confirmed demo order can be observed through its final state, modified and closed by exact ticket.
-- Commands and broker events survive restart in the journal.
-- Unknown outcomes never trigger automatic resubmission.
-- Read-only, proposal and simulation workflows cannot submit orders.
+- The same generation inputs produce the same candidate definitions and identifiers.
+- A user can inspect candidates, compare their simulation reports and export a selected configuration.
+- Generated strategies remain limited to proposal review and simulation through Milestone 6.

@@ -49,7 +49,7 @@ cargo run -- resume
 
 Set `$configPath` to your local config file and `$proposalId` to the `id` returned by the dry-run. Run the bridge with the same config and matching EA symbol. Recompile the EA after source updates so it reports tick age. The dry-run saves its checks in `.runtime/trader.sqlite3`. `valid_for_review` means the local checks passed, `rejected` identifies failed checks, and `stale` indicates expired or unavailable market data. Saved output preserves the original report and shows the current review state separately.
 
-`halt` persists the local halt flag across restarts. `resume` clears it. Neither command enables trading. No current command submits trades. MT5 trade preflight remains in Milestone 5.
+`halt` persists the local halt flag across restarts. `resume` clears it. Neither command enables trading. No current command submits trades. MT5 trade preflight remains in Milestone 7.
 
 ## Milestone 3 strategy proposals
 
@@ -109,9 +109,11 @@ Use `simulate report <id> --json <new-file>` to export a saved report. See the [
 | [2 — Manual proposals](docs/milestone-2-plan.md) | Review locally validated trade proposals in the CLI |
 | [3 — Strategy proposals](docs/milestone-3-plan.md) | Review deterministic strategy-generated proposals |
 | [4 — Backtesting and paper simulation](docs/milestone-4-plan.md) | Review simulated trades, assumptions and results |
-| [5 — Controlled broker execution](docs/milestone-5-plan.md) | Introduce explicitly confirmed demo orders and reconciliation |
+| [5 — Strategy generation](docs/milestone-5-plan.md) | Generate, simulate and select candidate strategy configurations |
+| [6 — Terminal user interface](docs/milestone-6-plan.md) | Browse proposals, candidates and simulation reports in the terminal |
+| [7 — Controlled broker execution](docs/milestone-7-plan.md) | Introduce explicitly confirmed demo orders and reconciliation |
 
-Milestones 2–4 never submit, modify or close broker orders. Live-account trading remains outside scope.
+Milestones 2–6 never submit, modify or close broker orders. Live-account trading remains outside scope.
 
 ## Current limitations
 
